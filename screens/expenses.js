@@ -171,10 +171,19 @@ export async function mount(panel) {
     return { category: cat, amount: q('amount'), shop: q('shop'), use: q('use'), name: cat === 'Other' ? q('name').trim() : '' };
   }
 
+  // Zero fix: an existing line whose amount is typed as 0 (it was not 0 before) = remove that line. Blank is not 0.
+  function zeroRemove(fs) {
+    const r = fs._row;
+    if (!r.loaded || !r.editable || fs._removed || r.amount === 0) return false;
+    const a = fs.querySelector('[data-edit="amount"]');
+    return !!a && /^0+(\.0*)?$/.test(String(a.value).trim());
+  }
+
   function editOp(fs) {
     const r = fs._row;
     if (r.loaded && !r.editable) return 'keep';
     if (fs._removed) return r.loaded ? 'remove' : 'blank';
+    if (zeroRemove(fs)) return 'remove';
     const f = editFields(fs);
     if (!r.loaded) return (f.category || f.amount || f.use || f.shop || f.name) ? 'add' : 'blank';
     const same = f.category === r.category &&
@@ -195,7 +204,7 @@ export async function mount(panel) {
       badge.textContent = op === 'update' ? '· changed' : op === 'remove' ? '· will be removed' : op === 'add' ? '· new' : '';
     }
     const rm = fs.querySelector('[data-edit="remove"]');
-    if (rm && fs._row.loaded) rm.textContent = fs._removed ? 'Undo remove' : 'Remove this line';
+    if (rm && fs._row.loaded) rm.textContent = (fs._removed || op === 'remove') ? 'Undo remove' : 'Remove this line';
     if (editState.reviewing) backToRows();
   }
 
@@ -216,7 +225,7 @@ export async function mount(panel) {
           <select data-edit="category">${expOptions(cats, r.category || '', 'Choose category')}</select>
         </label>
         <label>Amount (K)
-          <input data-edit="amount" type="number" min="0.01" step="0.01" inputmode="decimal" value="${r.amount == null ? '' : esc(r.amount)}" />
+          <input data-edit="amount" type="number" min="${r.loaded ? '0' : '0.01'}" step="0.01" inputmode="decimal" value="${r.amount == null ? '' : esc(r.amount)}" />
         </label>
         <label>Paid from
           <select data-edit="shop">${expOptions(EXPENSE_SHOPS, r.shop || '', 'Which shop?')}</select>
@@ -227,6 +236,7 @@ export async function mount(panel) {
         <label class="expense-name-field"${r.category === 'Other' ? '' : ' hidden'}>Expense name
           <input data-edit="name" type="text" maxlength="40" autocomplete="off" value="${esc(r.name || '')}" />
         </label>
+        ${r.loaded && r.editable ? '<p class="edit-hint">Type 0 to remove this line.</p>' : ''}
       </div>
       <div class="edit-tools"><button type="button" class="link-btn" data-edit="remove">${r.loaded ? 'Remove this line' : 'Clear'}</button></div>`;
     if (r.loaded) fs.setAttribute('data-loaded', `${r.shop}|${r.row}`);
@@ -237,7 +247,8 @@ export async function mount(panel) {
     fs.addEventListener('input', () => markEditRow(fs));
     fs.addEventListener('change', () => markEditRow(fs));
     fs.querySelector('[data-edit="remove"]').addEventListener('click', () => {
-      if (r.loaded) fs._removed = !fs._removed;
+      if (r.loaded && zeroRemove(fs)) fs.querySelector('[data-edit="amount"]').value = r.amount == null ? '' : r.amount; // undo a typed 0
+      else if (r.loaded) fs._removed = !fs._removed;
       else fs.querySelectorAll('input,select').forEach((x) => { x.value = ''; });
       markEditRow(fs);
     });

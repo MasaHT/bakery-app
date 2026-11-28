@@ -144,7 +144,7 @@ export async function mount(panel) {
       <label class="replace-day" for="ws-replace-day">
         <input type="checkbox" id="ws-replace-day" name="replaceDay" />
         <span><strong>Replace this day</strong>
-          <small>Leave unticked to only fill empty cells. Tick to overwrite this day's numbers for this shop.</small>
+          <small>Leave unticked to only fill empty cells. Tick to overwrite this day's numbers for this shop. To make a delivery 0, tick this and type 0; an empty box is left alone.</small>
         </span>
       </label>
 
@@ -366,7 +366,7 @@ export async function mount(panel) {
   function updatePartialHint() {
     const warn = el('partial-warn');
     if (isSj()) { warn.hidden = true; return; }
-    const hasM = collect('morning', false).length > 0;
+    const hasM = collect('morning', true).length > 0;
     const hasA = collect('afternoon', true).length > 0;
     const hasS = collectStock().length > 0;
     const hasC = Number(el('cash').value || 0) > 0;
@@ -691,7 +691,8 @@ export async function mount(panel) {
     el('date-err').classList.remove('show');
 
     const sj = isSj();
-    const morning = collect('morning', false);
+    // v45 zero fix: a typed 0 (not an empty box) counts for morning too and is sent as explicitZero.
+    const morning = collect('morning', true);
     const afternoon = collect('afternoon', true);
     const stock = collectStock();
     const cashVal = el('cash').value !== '' ? Number(el('cash').value) : 0;

@@ -171,7 +171,13 @@ function mockSaveEntryWithHandovers(data) {
     const dow = dowOf(data.date);
 
     (data.morning || []).forEach((it) => {
-      if (!(Number(it.qty) > 0)) return;
+      if (!(Number(it.qty) > 0)) {
+        // zero fix: a typed 0 (explicitZero) overwrites with Replace; without Replace it only fills an empty cell
+        if (!(it.explicitZero && Number(it.qty) === 0)) return;
+        if (rec.morning[it.name] && !replace) skipped.push({ product: it.name, field: 'morning' });
+        else { rec.morning[it.name] = { qty: 0, src: 'forum' }; written.push({ product: it.name, field: 'morning' }); rows++; }
+        return;
+      }
       if (rec.morning[it.name] && !replace && shop === 'Home') skipped.push({ product: it.name, field: 'morning' });
       else if (rec.morning[it.name] && !replace) {
         rec.morning[it.name] = { qty: rec.morning[it.name].qty + Number(it.qty), src: 'forum' };
@@ -186,6 +192,7 @@ function mockSaveEntryWithHandovers(data) {
     (data.afternoon || []).forEach((it) => {
       const q = Number(it.qty);
       if (!(q > 0) && !it.explicitZero) return;
+      if (q === 0 && rec.afternoon[it.name] && !replace) { skipped.push({ product: it.name, field: 'afternoon' }); return; } // zero never overwrites a filled cell
       if (rec.afternoon[it.name] && !replace && shop === 'Home') skipped.push({ product: it.name, field: 'afternoon' });
       else { rec.afternoon[it.name] = { qty: q, src: 'forum' }; written.push({ product: it.name, field: 'afternoon' }); }
       rows++;
@@ -295,6 +302,14 @@ function mockSaveExpenseEdit(data) {
   if (!rows.length) return { ok: false, error: 'No changes to save' };
   const list = mockDb.expenses[data.date] || (mockDb.expenses[data.date] = []);
   const written = [];
+  // zero fix: an existing line edited to exactly 0 = remove it; blank/negative/0-on-new-line still rejected
+  const isZero = (v) => (typeof v === 'number' ? v === 0 : typeof v === 'string' && /^0+(\.0*)?$/.test(v.trim()));
+  rows.forEach((ch) => { if (ch.op === 'update' && isZero(ch.amount)) ch.op = 'remove'; });
+  const bad = [];
+  rows.forEach((ch, i) => {
+    if ((ch.op === 'update' || ch.op === 'add') && !(String(ch.amount ?? '').trim() !== '' && Number(ch.amount) > 0)) bad.push(`${i + 1} (positive amount)`);
+  });
+  if (bad.length) return { ok: false, error: 'Invalid expense rows: ' + bad.join('; ') };
   rows.forEach((ch) => {
     if (ch.op === 'remove') {
       const idx = list.findIndex((r) => r.shop === ch.origShop && r.row === ch.origRow);
