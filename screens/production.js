@@ -181,7 +181,7 @@ export async function mount(panel) {
   function renderTotals() {
     el('totals').innerHTML = `
       <h3>Month so far</h3>
-      <p class="note">01/11/2026 through ${esc(dmy(prState.date))}. Blank = not entered; 0 = zero.</p>
+      <p class="note">01/${String(prState.date).slice(5, 7)}/2026 through ${esc(dmy(prState.date))}. Blank = not entered; 0 = zero.</p>
       <div class="pr-total-row pr-head"><span>Product</span><span>Day</span><span>Night</span><span>Total</span></div>
       ${(prState.totals || []).map((t) => `
         <div class="pr-total-row">

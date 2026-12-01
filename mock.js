@@ -331,7 +331,7 @@ function mockSaveExpenseEdit(data) {
 }
 
 function mockReadProduction(date) {
-  if (!date || date < PRODUCTION_MIN_DATE || date > PRODUCTION_MAX_DATE) return { ok: false, error: 'Choose 07/11/2026–30/11/2026.' };
+  if (!date || date < PRODUCTION_MIN_DATE || date > PRODUCTION_MAX_DATE) return { ok: false, error: 'Choose 07/11/2026–31/12/2026.' };
   let state = mockDb.production[date];
   if (!state) {
     state = {
@@ -385,7 +385,7 @@ function mockSaveProduction(data) {
 }
 
 function mockReadDispatch(date) {
-  if (!date || date < DISPATCH_MIN_DATE || date > DISPATCH_MAX_DATE) return { ok: false, error: 'The dispatch room count is set up for 17/11/2026–30/11/2026 only.' };
+  if (!date || date < DISPATCH_MIN_DATE || date > DISPATCH_MAX_DATE) return { ok: false, error: 'The dispatch room count is set up for 17/11/2026–31/12/2026 only.' };
   const today = malawiToday(), diff = daySerial(today) - daySerial(date);
   let windowNote = '';
   if (diff < 0) windowNote = 'This date is in the future. Count today’s room or up to 3 days back.';
