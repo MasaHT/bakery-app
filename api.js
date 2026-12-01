@@ -163,18 +163,81 @@ function takeResult(result) {
   return result;
 }
 
+// ---- Practice mode (?mock=1) only: test hook to fake no internet / lost reply. Ignored on the live sheet. No UI. ----
+const SIM_KEY = 'bakery.practice.net'; // '' = normal, 'offline' = no internet, 'lostReply' = save lands but reply is lost
+export function practiceNet() {
+  if (DATA_MODE !== 'mock') return '';
+  try { return localStorage.getItem(SIM_KEY) || ''; } catch (e) { return ''; }
+}
+export function setPracticeNet(v) {
+  if (DATA_MODE !== 'mock') return;
+  try { v ? localStorage.setItem(SIM_KEY, v) : localStorage.removeItem(SIM_KEY); } catch (e) {}
+  try { window.dispatchEvent(new Event(v === 'offline' ? 'offline' : 'online')); } catch (e) {}
+}
+export function looksOffline() {
+  if (practiceNet() === 'offline') return true;
+  try { return navigator.onLine === false; } catch (e) { return false; }
+}
+
+// ---- Last-known copy of a sheet read, kept on this phone for the same Malawi day only ----
+const LAST_READ_PREFIX = 'bakery.lastread.';
+export function saveLastRead(kind, key, data) {
+  try {
+    localStorage.setItem(LAST_READ_PREFIX + kind + '|' + key, JSON.stringify({ loadedOn: malawiToday(), at: malawiNowLabel(), data }));
+  } catch (e) {}
+}
+/** Returns {data, at} only if this phone loaded it earlier on the same Malawi day; otherwise null. */
+export function getLastRead(kind, key) {
+  try {
+    const raw = localStorage.getItem(LAST_READ_PREFIX + kind + '|' + key);
+    if (!raw) return null;
+    const j = JSON.parse(raw);
+    if (!j || j.loadedOn !== malawiToday()) return null;
+    return { data: j.data, at: j.at };
+  } catch (e) { return null; }
+}
+export function pruneLastReads() {
+  try {
+    const today = malawiToday();
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(LAST_READ_PREFIX)) continue;
+      let keep = false;
+      try { keep = JSON.parse(localStorage.getItem(k)).loadedOn === today; } catch (e) {}
+      if (!keep) localStorage.removeItem(k);
+    }
+  } catch (e) {}
+}
+
+/** Thrown when a request never left the phone (no internet). Safe to send later. */
+export class NotSentError extends Error {
+  constructor() { super('No internet'); this.name = 'NotSentError'; this.notSent = true; }
+}
+
 export async function callApi(action, payload = {}, opts = {}) {
   const isWrite = !!opts.isWrite;
   const pin = getPin();
   // Any save from this phone may change the report: the next report open asks for a fresh read.
   if (isWrite) markReportStale();
+  if (looksOffline()) {
+    reportNetwork(false);
+    throw new NotSentError();
+  }
   if (DATA_MODE === 'mock') {
     if (!mockModPromise) mockModPromise = import('./mock.js');
     const mock = await mockModPromise;
-    return takeResult(await mock.runMock(action, payload, pin));
+    const res = await mock.runMock(action, payload, pin, opts.saveId);
+    if (isWrite && practiceNet() === 'lostReply') {
+      // Practice: the sheet got it, but the phone never hears back.
+      reportNetwork(false);
+      throw new TypeError('Failed to fetch');
+    }
+    reportNetwork(true);
+    return takeResult(res);
   }
 
-  const bodyText = JSON.stringify({ action, payload, pin });
+  // saveId (queued saves only): a stable id so the sheet applies one save once, even if it is sent again.
+  const bodyText = JSON.stringify(opts.saveId ? { action, payload, pin, saveId: opts.saveId } : { action, payload, pin });
   const timeoutMs = isWrite ? TIMEOUT_WRITE_MS : TIMEOUT_READ_MS;
   const maxAttempts = isWrite ? 1 : 1 + READ_RETRIES;
 

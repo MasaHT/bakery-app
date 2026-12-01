@@ -361,8 +361,20 @@ function mockReadProduction(date) {
 }
 
 function mockSaveProduction(data) {
+  // Like the sheet: a save does not need the phone to have loaded the day first.
+  if (!mockDb.production[data.date]) mockReadProduction(data.date);
   const st = mockDb.production[data.date];
-  if (!st) return { ok: false, error: 'Load the date first.' };
+  if (!st) return { ok: false, error: 'Choose 07/11/2026–31/12/2026.' };
+  if (data.replace) {
+    for (const it of data.items || []) {
+      const row = st.rows.find((r) => r.name === it.name); if (!row) continue;
+      for (const s of ['day', 'night']) {
+        if (it[s] === '' || it[s] == null) continue;
+        const exp = it.expected && it.expected[s] != null ? Number(it.expected[s]) : null;
+        if (exp !== row[s]) return { ok: false, error: `Production changed since loading. Refresh before replacing ${it.name}.` };
+      }
+    }
+  }
   const replace = !!data.replace, written = [], skipped = [];
   (data.items || []).forEach((it) => {
     const row = st.rows.find((r) => r.name === it.name); if (!row) return;
@@ -413,6 +425,11 @@ function mockSaveDispatchCount(data) {
   const existing = mockDb.dispatch[date];
   if (existing?.counted && !data.correction) return { ok: false, error: `This day is already counted${existing.name ? ' by ' + existing.name : ''}.` };
   if (data.correction && !DISPATCH_ADMINS.includes(norm(who))) return { ok: false, error: 'Only Masa or Pascal can correct a saved count.' };
+  if (!data.correction) {
+    const lc = data.loaded?.counts || {};
+    const changed = list.some((n) => (lc[n] == null ? null : Number(lc[n])) !== (existing?.counts?.[n] ?? null)) || String(data.loaded?.name || '') !== String(existing?.name || '');
+    if (changed) return { ok: false, error: 'The sheet changed since this page was loaded. Refresh and count again.' };
+  }
   const counts = {}, expected = {};
   list.forEach((n, idx) => { const c = Number(data.counts?.[n] ?? 0); counts[n] = c; expected[n] = existing?.expected?.[n] ?? (idx === 2 ? c + 2 : c); });
   const bananas = {}; DISPATCH_BANANAS.forEach((b) => { const raw = data.bananas?.[b]; bananas[b] = raw === '' || raw == null ? null : Number(raw); });
@@ -442,12 +459,50 @@ async function mockReadReport(date, kind) {
   return r;
 }
 
-export async function runMock(action, payload, pin) {
+// ---- Practice save-once ledger (same idea as Apps Script v47): one saveId is applied once ----
+const SAVE_ONCE_KEY = 'bakery.mock.saveOnce';
+const WRITE_ACTIONS = ['saveEntryWithHandovers', 'saveStJohnEntry', 'saveExpense', 'saveProduction', 'saveDispatchCount'];
+function ledger() { try { return JSON.parse(localStorage.getItem(SAVE_ONCE_KEY) || '{}'); } catch (e) { return {}; } }
+function putLedger(l) { try { localStorage.setItem(SAVE_ONCE_KEY, JSON.stringify(l)); } catch (e) {} }
+export const mockStats = { applied: 0, replayed: 0 };
+
+/** Practice only: someone else's phone writes to the practice sheet while this phone is offline. */
+export function practiceOtherPhone(kind, date, values) {
+  if (kind === 'production') {
+    if (!mockDb.production[date]) mockReadProduction(date);
+    Object.keys(values).forEach((k) => {
+      const [name, shift] = k.split('|');
+      const row = mockDb.production[date].rows.find((r) => r.name === name);
+      if (row) row[shift] = values[k];
+    });
+  } else if (kind === 'dispatch') {
+    const list = date >= DISPATCH_COIL_FROM ? [...DISPATCH_PRODUCTS, DISPATCH_COIL] : [...DISPATCH_PRODUCTS];
+    const counts = {}, expected = {};
+    list.forEach((n) => { counts[n] = values[n] ?? 5; expected[n] = counts[n]; });
+    mockDb.dispatch[date] = { counted: true, name: values.name || 'Lovemore', counts, expected, bananas: {} };
+  }
+}
+export function practiceSheet() { return mockDb; }
+
+export async function runMock(action, payload, pin, saveId) {
   await sleep(480);
   // Practice mode: any 6-digit PIN is accepted, except 000000 (to try the wrong-PIN screen).
   if (!/^\d{6}$/.test(String(pin || '')) || String(pin) === '000000') {
     return { ok: false, error: 'wrong_pin' };
   }
+  if (saveId && WRITE_ACTIONS.includes(action)) {
+    const l = ledger();
+    if (l[saveId]) { mockStats.replayed++; return Object.assign({}, l[saveId].result, { saveOnce: true, saveId, duplicate: true }); }
+    const result = runAction(action, payload);
+    mockStats.applied++;
+    l[saveId] = { at: Date.now(), action, result };
+    putLedger(l);
+    return Object.assign({}, result, { saveOnce: true, saveId });
+  }
+  return runAction(action, payload);
+}
+
+function runAction(action, payload) {
   switch (action) {
     case 'ping': return { ok: true, malawiToday: malawiToday() };
     case 'dateHasEntries': return mockDateHasEntries(payload.date, payload.shop);

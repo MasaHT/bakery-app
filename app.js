@@ -1,5 +1,6 @@
 import { DATA_MODE, WHO_QUICK_NAMES } from './config.js';
-import { malawiToday, dmy, addDays, dowOf, getPin, setPin, isValidPin, onWrongPin, onNetworkStatus, callApi } from './api.js';
+import { malawiToday, dmy, addDays, dowOf, getPin, setPin, isValidPin, onWrongPin, onNetworkStatus, callApi, looksOffline, pruneLastReads } from './api.js';
+import { startOutbox, flushOutbox, onOutboxChange, allItems, dismiss, dismissFinished, retry, serverSaveOnce, TEXT as OUTBOX_TEXT } from './outbox.js';
 
 const WHO_STORAGE_KEY = 'bakery.who';
 const TAB_STORAGE_KEY = 'bakery.tab';
@@ -206,6 +207,9 @@ function afterIdentityChange() {
 
 async function maybeStartApp() {
   if (!appReady()) return;
+  // PIN and name already on this phone: open and send waiting saves; no sheet answer is needed to start.
+  startOutbox();
+  flushOutbox({ force: true });
   if (!loadedScreens[activeTab]) {
     await openTab(activeTab || 'wholesale');
     return;
@@ -223,7 +227,7 @@ async function maybeStartApp() {
     if (btn) { btn.click(); return; }
   }
   // Screens already open (e.g. after Change PIN): a quick ping confirms the PIN.
-  try { await callApi('ping', {}); } catch (e) {}
+  if (!looksOffline()) { try { await callApi('ping', {}); } catch (e) {} }
 }
 
 
@@ -375,13 +379,13 @@ let fetchLooksOffline = false;
 function updateOfflineBanner() {
   const el = document.getElementById('offline-banner');
   if (!el) return;
-  const offline = navigator.onLine === false || fetchLooksOffline;
+  const offline = looksOffline() || fetchLooksOffline;
   el.hidden = !offline;
 }
 
 function initOfflineBanner() {
   const el = document.getElementById('offline-banner');
-  if (el) el.textContent = "No internet — numbers can't load or save right now";
+  if (el) el.textContent = 'No internet — you can still type and Save. Saves stay on this phone and go to the sheet when the internet is back.';
   window.addEventListener('online', () => {
     fetchLooksOffline = false;
     updateOfflineBanner();
@@ -394,6 +398,43 @@ function initOfflineBanner() {
     updateOfflineBanner();
   });
   updateOfflineBanner();
+}
+
+// ---- Saves kept on this phone (outbox) ----
+function renderOutbox() {
+  const bar = document.getElementById('outbox-bar');
+  if (!bar) return;
+  const items = allItems();
+  if (!items.length) { bar.hidden = true; bar.innerHTML = ''; return; }
+  const waiting = items.filter((x) => x.state === 'waiting' || x.state === 'sending').length;
+  const problems = items.filter((x) => x.state === 'rejected' || x.state === 'check').length;
+  const landed = items.filter((x) => x.state === 'landed').length;
+  bar.classList.toggle('all-done', !waiting && !problems);
+  const head = waiting
+    ? `${waiting} save(s) on this phone, waiting to reach the sheet`
+    : problems ? `${problems} save(s) need a look` : 'All saves reached the sheet';
+  bar.innerHTML = `
+    <h3>${esc(head)}</h3>
+    ${items.slice().reverse().map((x) => `
+      <div class="outbox-item st-${esc(x.state)}">
+        <strong>${esc(x.label)}</strong> · <span class="ob-state">${esc(x.state === 'rejected' ? OUTBOX_TEXT.rejected : OUTBOX_TEXT[x.state] || x.state)}</span>
+        <small> (kept on phone ${esc(x.savedAtLabel || '')})</small>
+        ${x.message ? `<span class="ob-msg">${esc(x.message)}</span>` : ''}
+        ${x.state === 'landed' || x.state === 'rejected' || x.state === 'check' ? `<div class="ob-actions">
+          ${x.state === 'check' && serverSaveOnce() ? `<button type="button" data-ob-retry="${esc(x.id)}">Send again</button>` : ''}
+          <button type="button" data-ob-ok="${esc(x.id)}">OK</button></div>` : ''}
+      </div>`).join('')}
+    ${landed > 1 ? '<div class="ob-actions"><button type="button" data-ob-clear="1">Clear finished</button></div>' : ''}`;
+  bar.hidden = false;
+  bar.querySelectorAll('[data-ob-ok]').forEach((b) => b.addEventListener('click', () => dismiss(b.getAttribute('data-ob-ok'))));
+  bar.querySelectorAll('[data-ob-retry]').forEach((b) => b.addEventListener('click', () => retry(b.getAttribute('data-ob-retry'))));
+  bar.querySelectorAll('[data-ob-clear]').forEach((b) => b.addEventListener('click', () => dismissFinished()));
+}
+
+function initOutboxBar() {
+  onOutboxChange(renderOutbox);
+  window.addEventListener('storage', (e) => { if (e.key === 'bakery.outbox.v1') renderOutbox(); });
+  renderOutbox();
 }
 
 function isStandalone() {
@@ -496,7 +537,9 @@ if (DATA_MODE === 'mock') {
 } else {
   modePill.hidden = true;
 }
+pruneLastReads();
 initOfflineBanner();
+initOutboxBar();
 initWhoModal();
 initPinModal();
 initTabs();

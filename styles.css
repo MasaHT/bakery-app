@@ -719,3 +719,20 @@ button.save:disabled, .btn-primary:disabled { opacity: 0.55; cursor: wait; }
 .rp-more-btn { width: 100%; min-height: 48px; margin: 0 0 12px; border-radius: 10px; border: 1px solid var(--accent); background: var(--surface); color: var(--accent); font: inherit; font-weight: 700; cursor: pointer; }
 .rpf-bar { display: flex; justify-content: flex-end; margin: 0 0 8px; }
 .rpf { color: var(--text); }
+
+/* ---- Offline saves (v47) ---- */
+.outbox-bar { margin: 8px 0 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--amber-border); background: var(--amber-bg); font-size: 0.85rem; }
+.outbox-bar.all-done { border-color: #9bd3a6; background: #eefaf0; }
+.outbox-bar h3 { margin: 0 0 6px; font-size: 0.9rem; }
+.outbox-item { padding: 6px 0; border-top: 1px solid rgba(0,0,0,0.08); }
+.outbox-item:first-of-type { border-top: 0; }
+.outbox-item .ob-state { font-weight: 650; }
+.outbox-item.st-waiting .ob-state, .outbox-item.st-sending .ob-state { color: var(--amber); }
+.outbox-item.st-landed .ob-state { color: #1f7a35; }
+.outbox-item.st-rejected .ob-state, .outbox-item.st-check .ob-state { color: var(--red); }
+.outbox-item .ob-msg { display: block; margin-top: 2px; }
+.outbox-item .ob-actions { margin-top: 4px; display: flex; gap: 8px; }
+.outbox-item button { font-size: 0.8rem; padding: 3px 10px; }
+input.is-pending-cell { background: #fff6dd; border-color: #e0b44c; }
+.pending-tag { display: inline-block; font-size: 0.7rem; font-weight: 650; padding: 1px 6px; border-radius: 999px; background: #fff6dd; color: #8a5a00; border: 1px solid #e0b44c; margin-left: 4px; }
+.lastknown-note { background: #f2f4f7; border-radius: 8px; padding: 6px 8px; }
