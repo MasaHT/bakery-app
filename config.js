@@ -113,7 +113,7 @@ export const PRODUCTION_NAMES = [
 ];
 export const PRODUCTION_DEFAULTS = PRODUCTION_NAMES.slice(0, 7);
 export const PRODUCTION_MIN_DATE = '2026-11-07';
-export const PRODUCTION_MAX_DATE = '2026-11-30';
+export const PRODUCTION_MAX_DATE = '2026-12-31'; // v46: DEC SALES
 
 export const DISPATCH_PRODUCTS = [
   'Puff', 'Mandazi', 'Obama', 'Triangle', 'Sultan',
@@ -123,7 +123,7 @@ export const DISPATCH_BANANAS = ['Banana cake', 'Banana slice'];
 export const DISPATCH_COIL = 'Coil';
 export const DISPATCH_COIL_FROM = '2026-11-19';
 export const DISPATCH_MIN_DATE = '2026-11-17';
-export const DISPATCH_MAX_DATE = '2026-11-30';
+export const DISPATCH_MAX_DATE = '2026-12-31'; // v46: DEC SALES (Coil is one of the 10 every December day)
 export const DISPATCH_BACK_DAYS = 3;
 export const DISPATCH_ADMINS = ['masa', 'masateru', 'pascal'];
 

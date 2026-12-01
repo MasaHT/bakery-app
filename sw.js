@@ -1,6 +1,6 @@
 // Offline app-shell service worker for Jumlop Bakery Daily Entry.
 // Caches UI shell & lazy screen modules; never caches live API saves/reads.
-const CACHE_NAME = 'jumlop-bakery-shell-v8';
+const CACHE_NAME = 'jumlop-bakery-shell-v9'; // v46: December date pickers
 const SHELL_ASSETS = [
   './',
   './index.html',
