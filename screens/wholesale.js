@@ -10,7 +10,8 @@ import {
   HANDOVER_DEFAULTS,
   HANDOVER_LABELS
 } from '../config.js';
-import { callApi, malawiToday, dmy, dmyText } from '../api.js';
+import { callApi, malawiToday, dmy, dmyText, getLastRead, saveLastRead, looksOffline } from '../api.js';
+import { queueSave, onOutboxChange, allItems, TEXT } from '../outbox.js';
 import { esc, kw, setupDateControl, renderDayWarnings, getWho, notifySaved } from '../app.js';
 
 function displayName(n) {
@@ -51,6 +52,7 @@ export async function mount(panel) {
         </div>
         <div id="ws-day-warnings" style="margin-top:8px"></div>
         <p id="ws-date-recorded" class="hint" role="status">This day already has saved numbers. Existing numbers are kept unless you tick “Replace this day”.</p>
+        <p id="ws-source" class="note lastknown-note" hidden></p>
       </section>
 
       <section class="card" aria-labelledby="ws-morning-h">
@@ -591,14 +593,29 @@ export async function mount(panel) {
     renderAvailable();
     dropEmptyAutoRows();
     updateDayWarnings();
+    el('source').hidden = true;
     if (!date) return;
+    // This phone's copy from earlier today first (marked as such), then the sheet in the background.
+    const last = getLastRead('wholesale', date + '|' + shop);
+    if (last) {
+      applyRecorded(last.data);
+      el('source').textContent = `“Already entered” marks are from what this phone loaded at ${last.at}. The sheet may have more now.`;
+      el('source').hidden = false;
+    }
     try {
       const res = await callApi('dateHasEntries', { date, shop }, { isWrite: false });
       if (seq !== recordedSeq) return;
       if (res && (res.date !== date || res.shop !== shop)) return;
+      if (res && res.error === undefined) saveLastRead('wholesale', date + '|' + shop, res);
+      el('source').hidden = true;
       applyRecorded(res);
     } catch (err) {
-      if (seq === recordedSeq) clearRecordedMarks();
+      if (seq !== recordedSeq) return;
+      if (!last) {
+        clearRecordedMarks();
+        el('source').textContent = 'No answer from the sheet, so “already entered” marks can’t show. You can still type and Save; the sheet keeps any number it already has.';
+        el('source').hidden = false;
+      }
     }
   }
 
@@ -756,82 +773,45 @@ export async function mount(panel) {
       };
     }
 
-    saving = true;
-    btn.disabled = true;
-    btn.textContent = 'Saving…';
-
-    try {
-      const action = sj ? 'saveStJohnEntry' : 'saveEntryWithHandovers';
-      const data = await callApi(action, body, { isWrite: true });
-
-      const hoRes = (data && data.handovers) || { saved: [], alreadySaved: [] };
-      const entrySaved = !!(data && (data.entry ? data.entry.ok : (data.ok && body.hasEntry)));
-
-      (hoRes.saved || []).concat(hoRes.alreadySaved || []).forEach((id) => {
-        panel.querySelector(`.ho-block[data-ho-id="${id}"]`)?.remove();
-      });
-      hoRenumber();
-
-      if (!data || !data.ok) {
-        formErr.classList.add('show');
-        if (data?.error === 'handover_invalid') {
-          (data.errors || []).forEach((er) => {
-            const b = panel.querySelectorAll('#ws-ho-blocks .ho-block')[er.block - 1];
-            if (b) b.querySelector('.ho-err').textContent = 'Needs: ' + er.fields.join(', ');
-          });
-          formErr.textContent = 'Fix the handover marked in red — nothing was saved.';
-        } else if (entrySaved) {
-          formErr.textContent = `Entry saved, but handovers were NOT saved (${dmyText(hoRes.error || 'error')}). Press Save again to retry handovers only.`;
-        } else {
-          formErr.textContent = dmyText(data?.error || 'Could not save — try again.');
-        }
-        if (!entrySaved) return;
-      }
-
-      const nHo = (hoRes.saved || []).length;
-      const nDup = (hoRes.alreadySaved || []).length;
-      saved.textContent = (entrySaved ? `Saved ${dmy(dateVal)} (${el('shop').selectedOptions[0].textContent})` : 'Saved')
-        + (nHo ? ` · ${nHo} handover(s) logged` : '')
-        + (nDup ? ` · ${nDup} handover(s) already logged` : '');
-      saved.classList.add('show');
-      btn.textContent = 'Save';
-      notifySaved(saved.textContent);
-
-      if (entrySaved && data.wholesale) {
-        const wh = data.wholesale;
-        const w = (wh.written || []).length;
-        const k = (wh.skipped || []).length;
-        const parts = [`${w} item(s) saved${wh.mode === 'replace' ? ' (replaced)' : ''}`];
-        if (k) {
-          const names = wh.skipped.map((s) => s.product || s.field);
-          parts.push(`${k} kept — already had a number (${names.slice(0, 5).join(', ')}). Tick Replace this day to overwrite.`);
-        }
-        (wh.notes || []).forEach((n) => parts.push(dmyText(n)));
-        summary.textContent = parts.join(' · ');
-        summary.classList.add('show');
-      }
-
-      // Clear typed values after successful save
-      panel.querySelectorAll('#ws-entry input[type="number"]').forEach((inp) => { inp.value = ''; });
-      panel.querySelectorAll('#ws-entry input[type="checkbox"]').forEach((cb) => {
-        cb.checked = false;
-        cb.closest('.sold')?.classList.remove('is-out');
-      });
-      if (sj && data.wholesale?.after && sjState) {
-        sjState.money = data.wholesale.after;
-        el('sj-replace-box').hidden = true;
-        applyShopState();
-      }
-      updatePartialHint();
-      await checkDateRecorded();
-    } catch (err) {
-      formErr.textContent = err?.message || 'Could not save — check internet and try again.';
+    if ((sjRepl || sjRestore) && looksOffline()) {
+      formErr.textContent = 'Replace or restore balance needs internet, because it changes a number already in the sheet. Untick it to save the rest now.';
       formErr.classList.add('show');
-    } finally {
-      saving = false;
-      btn.disabled = false;
-      btn.textContent = 'Save';
+      return;
     }
+
+    // Kept on this phone first; sent to the sheet in the background. Same sheet rules when it lands.
+    const action = sj ? 'saveStJohnEntry' : 'saveEntryWithHandovers';
+    const shopLabel = el('shop').selectedOptions[0].textContent;
+    queueSave({ screen: 'wholesale', action, payload: body, label: `Wholesale ${shopLabel} ${dmy(dateVal)}`, date: dateVal, meta: { shop: body.shop } });
+    handovers.forEach((h) => { panel.querySelector(`.ho-block[data-ho-id="${h.id}"]`)?.remove(); });
+    hoRenumber();
+    saved.textContent = `${TEXT.waiting} (${shopLabel}, ${dmy(dateVal)}).`;
+    saved.classList.add('show');
+    notifySaved('Saved on this phone');
+    panel.querySelectorAll('#ws-entry input[type="number"]').forEach((inp) => { inp.value = ''; });
+    panel.querySelectorAll('#ws-entry input[type="checkbox"]').forEach((cb) => {
+      cb.checked = false;
+      cb.closest('.sold')?.classList.remove('is-out');
+    });
+    if (sj) { el('sj-replace-box').hidden = true; applyShopState(); }
+    updatePartialHint();
+  });
+
+  const seen = {};
+  allItems().forEach((x) => { seen[x.id] = x.state; });
+  onOutboxChange((list) => {
+    list.forEach((x) => {
+      const before = seen[x.id];
+      seen[x.id] = x.state;
+      if (x.screen !== 'wholesale' || before === x.state) return;
+      if (x.state !== 'landed' && x.state !== 'rejected' && x.state !== 'check') return;
+      if (!panel.isConnected) return;
+      const bad = x.state !== 'landed';
+      const elx = bad ? el('form-err') : el('wh-summary');
+      elx.textContent = `${x.label}: ${bad ? (x.state === 'check' ? TEXT.check : TEXT.rejected) : TEXT.landed}. ${x.message}`;
+      elx.classList.add('show');
+      if (x.date === el('date').value && x.meta?.shop === el('shop').value) checkDateRecorded();
+    });
   });
 
   try {

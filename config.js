@@ -16,6 +16,12 @@ export const TIMEOUT_READ_MS = 15000;
 export const TIMEOUT_WRITE_MS = 25000;
 export const READ_RETRIES = 2;
 
+// v47 offline saves. PRACTICE_COPY stays false on the live app.
+export const PRACTICE_COPY = false;
+// true: the Apps Script (v47+) answers saves with saveOnce:true and applies one saveId once.
+// If a reply ever comes back without saveOnce, the phone stops resending unclear saves on its own.
+export const SERVER_SAVE_ONCE = true;
+
 export const SHOPS = [
   { value: 'Town', label: 'Town' },
   { value: 'Home', label: 'Home' },

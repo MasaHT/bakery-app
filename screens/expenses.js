@@ -6,6 +6,7 @@ import {
   EXPENSE_EDIT_DAYS_BACK
 } from '../config.js';
 import { callApi, malawiToday, dmy, dmyText, daySerial } from '../api.js';
+import { queueSave, onOutboxChange, allItems, TEXT } from '../outbox.js';
 import { esc, kw, setupDateControl, renderDayWarnings, getWho, onWhoChange, notifySaved } from '../app.js';
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 .,'&()\/-]*$/;
@@ -321,40 +322,36 @@ export async function mount(panel) {
       return;
     }
 
-    saving = true;
-    btn.disabled = true;
-    btn.textContent = 'Saving…';
+    // Kept on this phone first; sent to the sheet in the background (sent once, by its save id).
+    const date = el('date').value;
+    queueSave({
+      screen: 'expenses',
+      action: 'saveExpense',
+      payload: { action: 'expense', date, who: getWho() || 'entry-app', expenses },
+      label: `Expenses ${dmy(date)} (${expenses.length} row(s))`,
+      date
+    });
+    status.textContent = `${TEXT.waiting} (${expenses.length} row(s) for ${dmy(date)}).`;
+    status.style.display = 'block';
+    notifySaved('Saved on this phone');
+    resetRows();
+  });
 
-    try {
-      const data = await callApi('saveExpense', {
-        action: 'expense',
-        date: el('date').value,
-        who: getWho() || 'entry-app',
-        expenses
-      }, { isWrite: true });
-
-      if (!data || !data.ok) {
-        errEl.textContent = dmyText(data?.error || 'Could not save expenses.');
-        errEl.classList.add('show');
-        return;
+  const seen = {};
+  allItems().forEach((x) => { seen[x.id] = x.state; });
+  onOutboxChange((list) => {
+    list.forEach((x) => {
+      const before = seen[x.id];
+      seen[x.id] = x.state;
+      if (x.screen !== 'expenses' || before === x.state || !panel.isConnected) return;
+      if (x.state === 'landed') {
+        el('status').textContent = `${x.label}: ${TEXT.landed}. ${x.message}`;
+        el('status').style.display = 'block';
+      } else if (x.state === 'rejected' || x.state === 'check') {
+        el('err').textContent = `${x.label}: ${x.state === 'check' ? TEXT.check : TEXT.rejected}. ${x.message}`;
+        el('err').classList.add('show');
       }
-
-      const written = data.wholesale?.written || [];
-      const byShop = {};
-      written.forEach((x) => { if (x?.shop) byShop[x.shop] = (byShop[x.shop] || 0) + 1; });
-      const shopTxt = Object.keys(byShop).map((k) => `${k} ${byShop[k]}`).join(', ');
-      status.textContent = `Saved ${data.rows} expense row(s) for ${dmy(el('date').value)}${shopTxt ? ` (${shopTxt})` : ''}.`;
-      status.style.display = 'block';
-      notifySaved(status.textContent);
-      resetRows();
-    } catch (err) {
-      errEl.textContent = err?.message || 'Could not save expenses — try again.';
-      errEl.classList.add('show');
-    } finally {
-      saving = false;
-      btn.disabled = false;
-      btn.textContent = 'Save all expenses';
-    }
+    });
   });
 
   el('edit-btn').addEventListener('click', async () => {
@@ -382,7 +379,7 @@ export async function mount(panel) {
       el('edit-status').classList.remove('show');
       setEditMode(true);
     } catch (err) {
-      errEl.textContent = err?.message || 'Could not load expenses — try again.';
+      errEl.textContent = err?.notSent ? 'Editing saved expenses needs internet. New expenses can still be saved on this phone.' : (err?.message || 'Could not load expenses — try again.');
       errEl.classList.add('show');
     } finally {
       el('edit-btn').textContent = "Edit this day's expenses";
@@ -445,7 +442,7 @@ export async function mount(panel) {
       el('status').style.display = 'block';
       notifySaved(el('status').textContent);
     } catch (err) {
-      st.textContent = err?.message || 'Could not save changes — try again.';
+      st.textContent = err?.notSent ? 'No internet: changes to saved expenses were not sent. Try again when the internet is back.' : (err?.message || 'Could not save changes — try again.');
       st.classList.add('show');
     } finally {
       editState.busy = false;

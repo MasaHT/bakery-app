@@ -2,6 +2,7 @@
 // Short report first; "Show full details" loads the full old-app report on tap.
 // The phone keeps only the last short headline (shown with "as of HH:MM" when offline); full details are never kept.
 import { callApi, malawiToday, dmy, REPORT_HEAD_KEY, REPORT_STALE_KEY } from '../api.js';
+import { allItems, onOutboxChange } from '../outbox.js';
 import { esc, kw, setupDateControl } from '../app.js';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -110,12 +111,22 @@ export async function mount(panel) {
       </div>
     </div>
     <p id="rp-status" class="rp-status" role="status" aria-live="polite"></p>
+    <p id="rp-pending" class="warn-banner" hidden></p>
     <div id="rp-short"></div>
     <button type="button" id="rp-more" class="rp-more-btn" aria-expanded="false" aria-controls="rp-full" hidden>Show full details</button>
     <div id="rp-full" hidden></div>
   `;
   const el = (id) => panel.querySelector('#rp-' + id);
   setupDateControl(el('date'), el('date-chips'), { max: today });
+
+  // The report is the sheet only. Saves still on this phone are not in it, and are never added in.
+  function showPending() {
+    const n = allItems().filter((x) => ['waiting', 'sending', 'check'].includes(x.state)).length;
+    el('pending').hidden = !n;
+    el('pending').textContent = n ? `${n} save(s) on this phone have not reached the sheet yet, so they are not in this report.` : '';
+  }
+  onOutboxChange(showPending);
+  showPending();
 
   let seq = 0;
   let shownDate = '';
