@@ -24,7 +24,7 @@ jobs:
       - name: Prepare static site folder
         run: |
           mkdir -p _site/icons _site/screens
-          cp index.html styles.css config.js api.js app.js sw.js manifest.json _site/
+          cp index.html styles.css config.js api.js app.js outbox.js sw.js manifest.json _site/
           cp icons/*.png _site/icons/
           cp screens/*.js _site/screens/
 
