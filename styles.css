@@ -736,3 +736,7 @@ button.save:disabled, .btn-primary:disabled { opacity: 0.55; cursor: wait; }
 input.is-pending-cell { background: #fff6dd; border-color: #e0b44c; }
 .pending-tag { display: inline-block; font-size: 0.7rem; font-weight: 650; padding: 1px 6px; border-radius: 999px; background: #fff6dd; color: #8a5a00; border: 1px solid #e0b44c; margin-left: 4px; }
 .lastknown-note { background: #f2f4f7; border-radius: 8px; padding: 6px 8px; }
+
+/* v48: Cash card "already entered" (same look as the product rows) */
+.cash-section.recorded #ws-cash { border-color: var(--red-border); background: #fffafa; }
+.cash-already { margin: 8px 0 0; font-weight: 650; }

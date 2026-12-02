@@ -131,6 +131,7 @@ export async function mount(panel) {
         <div class="block" style="margin-bottom:0">
           <label class="field-label" for="ws-cash">Amount (Kwacha)</label>
           <input id="ws-cash" name="cash" type="number" min="0" step="1" inputmode="numeric" placeholder="e.g. 195000" />
+          <p id="ws-cash-already" class="already-line cash-already" role="status"></p>
         </div>
       </section>
 
@@ -306,6 +307,9 @@ export async function mount(panel) {
       if (line) { line.textContent = ''; line.classList.remove('show'); }
     });
     el('sj-money-rec').textContent = '';
+    const cashLine = el('cash-already');
+    if (cashLine) { cashLine.textContent = ''; cashLine.classList.remove('show'); }
+    el('cash').closest('.cash-section')?.classList.remove('recorded');
     sjState = null;
     sjRender();
     el('date-recorded').classList.remove('show');
@@ -551,6 +555,22 @@ export async function mount(panel) {
     if (sj) sjRender();
   }
 
+  // v48: Cash "already entered". The sheet is the source (res.cash from dateHasEntries). An older sheet script sends no
+  // `cash` field: then nothing is shown, except a Cash save from this phone that landed this session.
+  const cashLanded = new Set();
+  function markCash(res) {
+    if (isSj()) return;
+    const key = el('date').value + '|' + el('shop').value;
+    const known = res && typeof res.cash === 'boolean';
+    const entered = known ? res.cash : cashLanded.has(key);
+    if (!entered) return;
+    const amt = known && res.cashAmount != null ? res.cashAmount : null;
+    const line = el('cash-already');
+    line.textContent = `Already entered (cash)${amt != null ? ': ' + kw(amt) : ''}. Kept unless you tick “Replace this day”.`;
+    line.classList.add('show');
+    el('cash').closest('.cash-section')?.classList.add('recorded');
+  }
+
   function applyRecorded(res) {
     clearRecordedMarks();
     lastAvailable = res && !isSj() && res.available ? res.available : null;
@@ -568,6 +588,7 @@ export async function mount(panel) {
       });
     }
     renderAvailable();
+    markCash(res);
     if (!res || !res.hasEntries) return;
     el('date-recorded').classList.add('show');
     if (isSj()) {
@@ -810,6 +831,9 @@ export async function mount(panel) {
       const elx = bad ? el('form-err') : el('wh-summary');
       elx.textContent = `${x.label}: ${bad ? (x.state === 'check' ? TEXT.check : TEXT.rejected) : TEXT.landed}. ${x.message}`;
       elx.classList.add('show');
+      if (!bad && x.action === 'saveEntryWithHandovers' && Number(x.payload?.cash) > 0 && x.meta?.shop) {
+        cashLanded.add(x.date + '|' + x.meta.shop); // v48: a Cash save from this phone reached the sheet
+      }
       if (x.date === el('date').value && x.meta?.shop === el('shop').value) checkDateRecorded();
     });
   });
