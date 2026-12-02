@@ -558,13 +558,42 @@ button.save:disabled, .btn-primary:disabled { opacity: 0.55; cursor: wait; }
 .pr-total-row span, .pr-total-row strong:last-child { text-align: right; }
 .pr-total-row span:first-child, .pr-total-row strong:first-child { text-align: left; }
 
-/* Dispatch room */
-.dp-grid { display: grid; grid-template-columns: 1fr 104px; gap: 8px; align-items: center; margin: 8px 0; }
-.dp-grid label { font-size: 0.94rem; font-weight: 550; }
-.dp-grid input { text-align: right; font-variant-numeric: tabular-nums; }
-.dp-grid3 { grid-template-columns: 1fr 84px 84px; gap: 8px 6px; }
-.dp-grid3 .dp-h { font-size: 0.74rem; font-weight: 700; color: var(--muted); text-align: right; }
-.dp-grid3 input { min-width: 0; }
+/* Dispatch room
+   Each product is its own grid, so a wrapping name/badge cannot steal the next
+   product's cells (Safari / iPhone auto-placement). With Used/Dmg, the name
+   sits on the first line and the two boxes share the next line under the headers. */
+.dp-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+}
+.dp-row, .dp-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 104px;
+  gap: 8px;
+  align-items: center;
+}
+.dp-row .dp-name { font-size: 0.94rem; font-weight: 550; min-width: 0; }
+.dp-row input {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  width: 100%;
+}
+.dp-list3 .dp-head,
+.dp-list3 .dp-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 4px 6px;
+  align-items: start;
+}
+.dp-list3 .dp-row .dp-name { grid-column: 1 / -1; }
+.dp-list3 .dp-h {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--muted);
+  text-align: right;
+}
 .dp-formula { font-size: 0.78rem; }
 .dp-sub { font-size: 0.88rem; font-weight: 700; margin: 12px 0 4px; }
 .dp-tbl { width: 100%; border-collapse: collapse; font-size: 0.85rem; font-variant-numeric: tabular-nums; margin-top: 8px; }

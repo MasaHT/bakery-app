@@ -161,37 +161,43 @@ export async function mount(panel) {
     const useUsed = S.usedOk !== false;
     const pc = dpPending ? dpPending.payload.counts || {} : null;
     const pu = dpPending ? dpPending.payload.usedDmg || {} : {};
-    el('rows').classList.toggle('dp-grid3', useUsed);
+    el('rows').classList.toggle('dp-list3', useUsed);
     const usedBox = (n, p, off, pending) => {
       if (!useUsed) return '';
       const uid = 'dp-u-' + n.replace(/\W/g, '');
       const v = pending ? (pu[n] ?? '') : (p.usedDmg == null ? '' : p.usedDmg);
       return `<input id="${uid}" data-dpu="${esc(n)}" class="${pending ? 'is-pending-cell' : ''}" type="number" min="0" max="99999" step="1" inputmode="numeric" placeholder="0" aria-label="${esc(displayName(n))} used or damaged" value="${esc(v)}"${off ? ' disabled' : ''} />`;
     };
-    el('rows').innerHTML = (useUsed ? '<span class="dp-h"></span><span class="dp-h">Counted</span><span class="dp-h">Used/Dmg</span>' : '') + list.map((n) => {
+    el('rows').innerHTML = (useUsed ? '<div class="dp-head" aria-hidden="true"><span class="dp-h">Counted</span><span class="dp-h">Used/Dmg</span></div>' : '') + list.map((n) => {
       const p = byName[n] || {};
       const id = 'dp-q-' + n.replace(/\W/g, '');
       const isRec = p.counted != null;
       if (pc && !isRec) {
         return `
-        <label for="${id}">${esc(displayName(n))} <span class="pending-tag">on this phone</span></label>
-        <input id="${id}" class="is-pending-cell" data-dp="${esc(n)}" type="number" value="${esc(pc[n] ?? '')}" disabled />
-        ${usedBox(n, p, true, true)}`;
+        <div class="dp-row">
+          <label class="dp-name" for="${id}">${esc(displayName(n))} <span class="pending-tag">on this phone</span></label>
+          <input id="${id}" class="is-pending-cell" data-dp="${esc(n)}" type="number" value="${esc(pc[n] ?? '')}" disabled />
+          ${usedBox(n, p, true, true)}
+        </div>`;
       }
       return `
-        <label for="${id}" class="${isRec ? 'pname' : ''}" style="${isRec ? 'color:var(--red);font-weight:650' : ''}">
-          ${esc(displayName(n))}
-          ${isRec ? '<span class="already-tag" style="display:inline-block">already entered</span>' : ''}
-        </label>
-        <input id="${id}" data-dp="${esc(n)}" type="number" min="0" max="99999" step="1" inputmode="numeric" required value="${p.counted == null ? '' : p.counted}"${locked || !S.writable ? ' disabled' : ''} />
-        ${usedBox(n, p, locked || !S.writable, false)}`;
+        <div class="dp-row">
+          <label for="${id}" class="dp-name${isRec ? ' pname' : ''}" style="${isRec ? 'color:var(--red);font-weight:650' : ''}">
+            ${esc(displayName(n))}
+            ${isRec ? '<span class="already-tag" style="display:inline-block">already entered</span>' : ''}
+          </label>
+          <input id="${id}" data-dp="${esc(n)}" type="number" min="0" max="99999" step="1" inputmode="numeric" required value="${p.counted == null ? '' : p.counted}"${locked || !S.writable ? ' disabled' : ''} />
+          ${usedBox(n, p, locked || !S.writable, false)}
+        </div>`;
     }).join('');
 
     el('bananas').innerHTML = (S.bananas || []).map((b) => {
       const id = 'dp-b-' + b.name.replace(/\W/g, '');
       return `
-        <label for="${id}">${esc(b.name)}</label>
-        <input id="${id}" data-dpb="${esc(b.name)}" type="number" min="0" max="99999" step="1" inputmode="numeric" placeholder="optional" value="${b.counted == null ? '' : b.counted}"${locked || !S.writable || !b.setUp ? ' disabled' : ''} />`;
+        <div class="dp-row">
+          <label class="dp-name" for="${id}">${esc(b.name)}</label>
+          <input id="${id}" data-dpb="${esc(b.name)}" type="number" min="0" max="99999" step="1" inputmode="numeric" placeholder="optional" value="${b.counted == null ? '' : b.counted}"${locked || !S.writable || !b.setUp ? ' disabled' : ''} />
+        </div>`;
     }).join('');
 
     const bananaNote = S.bananasUnknown ? 'Banana counts can be typed once the sheet has answered today (the phone does not know which banana rows are set up).' : S.bananaNote;
