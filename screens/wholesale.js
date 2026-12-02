@@ -566,7 +566,7 @@ export async function mount(panel) {
     if (!entered) return;
     const amt = known && res.cashAmount != null ? res.cashAmount : null;
     const line = el('cash-already');
-    line.textContent = `Already entered (cash)${amt != null ? ': ' + kw(amt) : ''}. Kept unless you tick “Replace this day”.`;
+    line.textContent = `${amt != null ? 'Entered amount: ' + kw(amt) : 'Entered'}. Kept unless you tick “Replace this day”.`;
     line.classList.add('show');
     el('cash').closest('.cash-section')?.classList.add('recorded');
   }
