@@ -117,7 +117,7 @@ export async function mount(panel) {
     <div id="rp-full" hidden></div>
   `;
   const el = (id) => panel.querySelector('#rp-' + id);
-  setupDateControl(el('date'), el('date-chips'), { max: today });
+  setupDateControl(el('date'), el('date-chips'), { maxToday: true });
 
   // The report is the sheet only. Saves still on this phone are not in it, and are never added in.
   function showPending() {

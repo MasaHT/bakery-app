@@ -61,6 +61,7 @@ export function onWhoChange(fn) {
 
 let toastTimer = null;
 export function notifySaved(message) {
+  markActiveDatesClean(); // v48: what was typed is now saved, so the date may follow midnight again
   const text = String(message || 'Saved');
   const el = document.getElementById('save-toast');
   if (el) {
@@ -232,6 +233,25 @@ async function maybeStartApp() {
 
 
 // Shared DD/MM/YYYY date picker + quick backdate chips (Today, Yesterday, 2 days ago)
+// v48: "today" is the Malawi day read at tap time and again whenever the app is shown (tab shown, app brought back
+// to the front, focus). A phone left open overnight therefore never keeps yesterday's Today/Yesterday chips.
+const dateControls = new Set();
+const QUICK_DATES = [['Today', 0], ['Yesterday', -1], ['2 days ago', -2]];
+
+export function refreshDateControls() {
+  dateControls.forEach((c) => {
+    if (!c.isConnected()) { dateControls.delete(c); return; }
+    c.refresh();
+  });
+}
+function markActiveDatesClean() {
+  const active = document.querySelector('[role="tabpanel"]:not([hidden])');
+  dateControls.forEach((c) => { if (c.panel === active) c.markClean(); });
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshDateControls(); });
+window.addEventListener('focus', refreshDateControls);
+window.addEventListener('pageshow', refreshDateControls);
+
 export function setupDateControl(inputEl, chipsEl, opts = {}) {
   const wrap = document.createElement('span');
   wrap.className = 'dmy-wrap';
@@ -244,12 +264,17 @@ export function setupDateControl(inputEl, chipsEl, opts = {}) {
   face.setAttribute('aria-hidden', 'true');
   wrap.appendChild(face);
 
-  const today = malawiToday();
-  const chips = [
-    { label: 'Today', date: today },
-    { label: 'Yesterday', date: addDays(today, -1) },
-    { label: '2 days ago', date: addDays(today, -2) }
-  ];
+  const panel = inputEl.closest('[role="tabpanel"]');
+  // followDay: the day this field was set to as "today" (so it may follow midnight). null = a date somebody picked on purpose.
+  let followDay = inputEl.value === malawiToday() ? inputEl.value : null;
+  let dirty = false; // something was typed in this screen's number/text boxes and not saved yet
+  const curMax = () => (opts.maxToday ? malawiToday() : opts.max);
+  const inRange = (d) => !((opts.min && d < opts.min) || (curMax() && d > curMax()));
+
+  function chipDates() {
+    const t = malawiToday();
+    return QUICK_DATES.map(([label, off]) => ({ label, off, date: addDays(t, off) }));
+  }
 
   function sync() {
     face.textContent = inputEl.value ? dmy(inputEl.value) : 'DD/MM/YYYY';
@@ -257,8 +282,7 @@ export function setupDateControl(inputEl, chipsEl, opts = {}) {
     if (chipsEl) {
       chipsEl.querySelectorAll('[data-quick-date]').forEach((b) => {
         const d = b.getAttribute('data-quick-date');
-        const outOfRange = (opts.min && d < opts.min) || (opts.max && d > opts.max);
-        b.disabled = !!outOfRange || inputEl.disabled;
+        b.disabled = !inRange(d) || inputEl.disabled;
         b.setAttribute('aria-pressed', String(inputEl.value === d));
       });
     }
@@ -272,6 +296,8 @@ export function setupDateControl(inputEl, chipsEl, opts = {}) {
   });
 
   ['input', 'change', 'blur'].forEach((ev) => inputEl.addEventListener(ev, sync));
+  // Whatever the person (or a chip) sets: only "today" keeps following midnight; any other day is theirs and never moves.
+  inputEl.addEventListener('change', () => { followDay = inputEl.value === malawiToday() ? inputEl.value : null; });
   inputEl.addEventListener('click', () => {
     if (typeof inputEl.showPicker === 'function') {
       try { inputEl.showPicker(); } catch (e) {}
@@ -279,22 +305,59 @@ export function setupDateControl(inputEl, chipsEl, opts = {}) {
   });
   new MutationObserver(sync).observe(inputEl, { attributes: true, attributeFilter: ['disabled'] });
 
+  function paintChips() {
+    if (!chipsEl) return;
+    chipsEl.querySelectorAll('[data-quick-offset]').forEach((b) => {
+      b.setAttribute('data-quick-date', addDays(malawiToday(), Number(b.getAttribute('data-quick-offset'))));
+    });
+  }
+
   if (chipsEl) {
-    chipsEl.innerHTML = chips.map((c) =>
-      `<button type="button" class="date-chip" data-quick-date="${c.date}" aria-pressed="false">${esc(c.label)}</button>`
+    chipsEl.innerHTML = chipDates().map((c) =>
+      `<button type="button" class="date-chip" data-quick-offset="${c.off}" data-quick-date="${c.date}" aria-pressed="false">${esc(c.label)}</button>`
     ).join('');
-    chipsEl.querySelectorAll('[data-quick-date]').forEach((btn) => {
+    chipsEl.querySelectorAll('[data-quick-offset]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const next = btn.getAttribute('data-quick-date');
-        if (inputEl.value === next) return;
+        // Work the date out now, at tap time, not when the screen was opened.
+        const next = addDays(malawiToday(), Number(btn.getAttribute('data-quick-offset')));
+        paintChips();
+        if (opts.maxToday) inputEl.max = malawiToday();
+        if (!inRange(next) || inputEl.value === next) { sync(); return; }
         inputEl.value = next;
         inputEl.dispatchEvent(new Event('change', { bubbles: true }));
       });
     });
   }
 
+  if (panel) {
+    panel.addEventListener('input', (e) => {
+      const t = e.target;
+      if (!t || t === inputEl || !t.matches) return;
+      if (t.matches('textarea, input:not([type="date"]):not([type="checkbox"]):not([type="radio"]):not([type="button"])')) dirty = true;
+    });
+  }
+
+  function refresh() {
+    const t = malawiToday();
+    paintChips();
+    if (opts.maxToday) inputEl.max = t;
+    // Left on the old "today", nothing typed and unsaved, and the new day is allowed here: follow midnight.
+    if (followDay && inputEl.value === followDay && followDay !== t && !dirty && !inputEl.disabled && inRange(t)) {
+      inputEl.value = t;
+      inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    sync();
+  }
+
+  dateControls.add({
+    panel,
+    isConnected: () => inputEl.isConnected,
+    refresh,
+    markClean: () => { dirty = false; }
+  });
+
   sync();
-  return { sync };
+  return { sync, refresh };
 }
 
 export function renderDayWarnings(date, shop) {
@@ -350,8 +413,9 @@ async function openTab(name) {
         });
       }
     }
-  } else if (typeof loadedScreens[name].onShow === 'function') {
-    loadedScreens[name].onShow();
+  } else {
+    refreshDateControls(); // v48: re-read the Malawi day before the screen is used
+    if (typeof loadedScreens[name].onShow === 'function') loadedScreens[name].onShow();
   }
 }
 

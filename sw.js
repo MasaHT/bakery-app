@@ -1,6 +1,19 @@
 // Offline app-shell service worker for Jumlop Bakery Daily Entry.
 // Caches UI shell & lazy screen modules; never caches live API saves/reads.
-const CACHE_NAME = 'jumlop-bakery-shell-v10'; // v47: offline saves + Android background send
+const CACHE_NAME = 'jumlop-bakery-shell-v11'; // v48: safe caching (failed pages never kept), Today chip, cash mark
+
+// v48 SAFE_CACHE: only a good answer from our own site is ever kept, and when nothing is available we answer with a
+// plain "offline" response instead of nothing. To switch this off quickly: set SAFE_CACHE = false AND bump CACHE_NAME
+// (for example to ...-v12); that restores the exact v47 behaviour.
+const SAFE_CACHE = true;
+function goodToCache(res) {
+  // ok = status 200-299. 'basic' = our own site (not opaque, not cross-site). Not redirected: a captive-portal splash
+  // usually arrives as a redirect to another page.
+  return !!(res && res.ok && res.type === 'basic' && !res.redirected);
+}
+function offlineAnswer() {
+  return new Response('Offline. Open the app again when you have signal.', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+}
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -49,11 +62,21 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((c) => c.put('./index.html', copy)).catch(() => {});
+          if (!SAFE_CACHE) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put('./index.html', copy)).catch(() => {});
+          } else if (goodToCache(res)) {
+            // Keep it only if it really is our app page (a Wi-Fi sign-in page can also arrive as a plain 200).
+            const probe = res.clone();
+            const copy = res.clone();
+            probe.text()
+              .then((t) => (t.indexOf('id="panel-wholesale"') >= 0 ? caches.open(CACHE_NAME).then((c) => c.put('./index.html', copy)) : null))
+              .catch(() => {});
+          }
           return res;
         })
         .catch(() => caches.match('./index.html'))
+        .then((r) => r || (SAFE_CACHE ? offlineAnswer() : r))
     );
     return;
   }
@@ -63,13 +86,14 @@ self.addEventListener('fetch', (event) => {
     caches.match(req).then((cached) => {
       const net = fetch(req)
         .then((res) => {
-          if (res && res.ok) {
+          if (SAFE_CACHE ? goodToCache(res) : (res && res.ok)) {
             const copy = res.clone();
             caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
           }
           return res;
         })
-        .catch(() => cached);
+        .catch(() => cached)
+        .then((r) => r || (SAFE_CACHE ? offlineAnswer() : r));
       return cached || net;
     })
   );

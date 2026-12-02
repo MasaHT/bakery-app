@@ -139,7 +139,16 @@ function mockDateHasEntries(date, shop) {
     if (o != null || add != null) available[name] = { open: o, add, total: (o || 0) + (add || 0) };
   });
   const hasEntries = Object.keys(rec.morning).length > 0 || Object.keys(rec.afternoon).length > 0 || Object.keys(rec.stock).length > 0 || rec.cash != null;
-  return { hasEntries, date, shop, morning: { ...rec.morning }, afternoon: { ...rec.afternoon }, stock: { ...rec.stock }, available };
+  const out = { hasEntries, date, shop, morning: { ...rec.morning }, afternoon: { ...rec.afternoon }, stock: { ...rec.stock }, available };
+  // v48: same as the sheet script. Test hook 'bakery.practice.oldscript' = leave `cash` out, like the v47 script does.
+  let oldScript = false;
+  try { oldScript = localStorage.getItem('bakery.practice.oldscript') === '1'; } catch (e) {}
+  if (!oldScript) {
+    out.cash = rec.cash != null;
+    out.cashKind = rec.cash != null ? 'recorded' : 'blank';
+    if (rec.cash != null) out.cashAmount = rec.cash;
+  }
+  return out;
 }
 
 function mockSaveEntryWithHandovers(data) {
