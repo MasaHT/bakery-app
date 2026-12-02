@@ -168,7 +168,7 @@ export async function mount(panel) {
       const v = pending ? (pu[n] ?? '') : (p.usedDmg == null ? '' : p.usedDmg);
       return `<input id="${uid}" data-dpu="${esc(n)}" class="${pending ? 'is-pending-cell' : ''}" type="number" min="0" max="99999" step="1" inputmode="numeric" placeholder="0" aria-label="${esc(displayName(n))} used or damaged" value="${esc(v)}"${off ? ' disabled' : ''} />`;
     };
-    el('rows').innerHTML = (useUsed ? '<div class="dp-head" aria-hidden="true"><span class="dp-h">Counted</span><span class="dp-h">Used/Dmg</span></div>' : '') + list.map((n) => {
+    el('rows').innerHTML = (useUsed ? '<div class="dp-head" aria-hidden="true"><span class="dp-h"></span><span class="dp-h">Counted</span><span class="dp-h">Used/Dmg</span></div>' : '') + list.map((n) => {
       const p = byName[n] || {};
       const id = 'dp-q-' + n.replace(/\W/g, '');
       const isRec = p.counted != null;
@@ -184,7 +184,7 @@ export async function mount(panel) {
         <div class="dp-row">
           <label for="${id}" class="dp-name${isRec ? ' pname' : ''}" style="${isRec ? 'color:var(--red);font-weight:650' : ''}">
             ${esc(displayName(n))}
-            ${isRec ? '<span class="already-tag" style="display:inline-block">already entered</span>' : ''}
+            ${isRec ? '<span class="already-tag">already entered</span>' : ''}
           </label>
           <input id="${id}" data-dp="${esc(n)}" type="number" min="0" max="99999" step="1" inputmode="numeric" required value="${p.counted == null ? '' : p.counted}"${locked || !S.writable ? ' disabled' : ''} />
           ${usedBox(n, p, locked || !S.writable, false)}

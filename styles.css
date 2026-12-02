@@ -560,8 +560,9 @@ button.save:disabled, .btn-primary:disabled { opacity: 0.55; cursor: wait; }
 
 /* Dispatch room
    Each product is its own grid, so a wrapping name/badge cannot steal the next
-   product's cells (Safari / iPhone auto-placement). With Used/Dmg, the name
-   sits on the first line and the two boxes share the next line under the headers. */
+   product's cells (Safari / iPhone auto-placement). Name takes leftover width;
+   Counted and Used/Dmg are narrow boxes on the same line. The badge sits under
+   the name, inside that cell. */
 .dp-grid {
   display: flex;
   flex-direction: column;
@@ -574,7 +575,14 @@ button.save:disabled, .btn-primary:disabled { opacity: 0.55; cursor: wait; }
   gap: 8px;
   align-items: center;
 }
-.dp-row .dp-name { font-size: 0.94rem; font-weight: 550; min-width: 0; }
+.dp-row .dp-name { font-size: 0.94rem; font-weight: 550; min-width: 0; line-height: 1.25; }
+.dp-row .dp-name .already-tag,
+.dp-row .dp-name .pending-tag {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: 2px 0 0;
+}
 .dp-row input {
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -583,11 +591,10 @@ button.save:disabled, .btn-primary:disabled { opacity: 0.55; cursor: wait; }
 }
 .dp-list3 .dp-head,
 .dp-list3 .dp-row {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 4px 6px;
-  align-items: start;
+  grid-template-columns: minmax(0, 1fr) 5.25rem 5.25rem;
+  gap: 8px 6px;
+  align-items: center;
 }
-.dp-list3 .dp-row .dp-name { grid-column: 1 / -1; }
 .dp-list3 .dp-h {
   font-size: 0.74rem;
   font-weight: 700;
