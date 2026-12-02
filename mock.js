@@ -405,6 +405,12 @@ function mockSaveProduction(data) {
   return { ok: true, written, skipped };
 }
 
+// v49 practice: from 1 Dec the sheet has Used/Dmg (BN) and Gap = Counted + Home closing - Expected. Example Home closing and
+// "what the room should hold" figures (the real numbers come from the sheet; these are only for practice).
+const DP_NEW_FROM = '2026-12-01';
+const MOCK_HOME = { Mandazi: 35, Obama: 70 };
+const MOCK_BASE = { Puff: 297, Mandazi: 402, Obama: 260, Chintuwisa: 36, Baguma: 72, 'Bin Laden': 45, Coil: 1 };
+
 function mockReadDispatch(date) {
   if (!date || date < DISPATCH_MIN_DATE || date > DISPATCH_MAX_DATE) return { ok: false, error: 'The dispatch room count is set up for 17/11/2026–31/12/2026 only.' };
   const today = malawiToday(), diff = daySerial(today) - daySerial(date);
@@ -414,16 +420,23 @@ function mockReadDispatch(date) {
 
   const list = date >= DISPATCH_COIL_FROM ? [...DISPATCH_PRODUCTS, DISPATCH_COIL] : [...DISPATCH_PRODUCTS];
   const saved = mockDb.dispatch[date];
-  const products = list.map((name) => ({ name, counted: saved ? (saved.counts[name] ?? null) : null }));
+  const products = list.map((name) => ({ name, counted: saved ? (saved.counts[name] ?? null) : null, ...(date >= DP_NEW_FROM ? { usedDmg: saved ? (saved.used?.[name] ?? null) : null } : {}) }));
   const bananas = DISPATCH_BANANAS.map((name) => ({ name, setUp: true, counted: saved ? (saved.bananas[name] ?? null) : null }));
   const counted = !!(saved && saved.counted);
   const out = {
-    ok: true, date, layoutOk: true, problems: [], writable: !windowNote, windowNote, products, bananas, bananaNote: '',
+    ok: true, date, layoutOk: true, usedOk: date >= DP_NEW_FROM, problems: [], writable: !windowNote, windowNote, products, bananas, bananaNote: '',
     counted, complete: counted && products.every((p) => p.counted != null), name: saved ? saved.name : '', admins: ['Masa', 'Masateru', 'Pascal'],
     warnings: counted ? [] : [`Night production ${dmy(addDays(date, -1))} check: make sure night & day production are entered before final gap check.`], readMs: 110
   };
-  if (counted) out.result = list.map((name) => ({ name, expected: saved.expected[name] ?? 0, counted: saved.counts[name] ?? 0, gap: (saved.counts[name] ?? 0) - (saved.expected[name] ?? 0) }));
+  if (counted) out.result = list.map((name) => mockResultRow(date, name, saved));
   return out;
+}
+
+function mockResultRow(date, name, saved) {
+  const c = saved.counts[name] ?? 0;
+  if (date < DP_NEW_FROM) return { name, expected: saved.expected[name] ?? 0, counted: c, gap: c - (saved.expected[name] ?? 0) };
+  const used = saved.used?.[name] ?? 0, home = MOCK_HOME[name] ?? 0, exp = (MOCK_BASE[name] ?? c) - used, gap = c + home - exp;
+  return { name, expected: exp, counted: c, home: true, homeRet: home, usedDmg: saved.used?.[name] ?? null, gap, ok: Math.abs(gap) < 10 };
 }
 
 function mockSaveDispatchCount(data) {
@@ -443,10 +456,15 @@ function mockSaveDispatchCount(data) {
   list.forEach((n, idx) => { const c = Number(data.counts?.[n] ?? 0); counts[n] = c; expected[n] = existing?.expected?.[n] ?? (idx === 2 ? c + 2 : c); });
   const bananas = {}; DISPATCH_BANANAS.forEach((b) => { const raw = data.bananas?.[b]; bananas[b] = raw === '' || raw == null ? null : Number(raw); });
   const type = existing?.counted ? 'correction' : 'save';
-  mockDb.dispatch[date] = { counted: true, name: who, counts, expected, bananas };
+  const used = {};
+  if (date >= DP_NEW_FROM) Object.keys(data.usedDmg || {}).forEach((n) => { const raw = data.usedDmg[n]; if (raw !== '' && raw != null) used[n] = Number(raw); });
+  else if (Object.keys(data.usedDmg || {}).length) return { ok: false, error: 'The Used/Dmg column is not set up in the sheet for this day, so nothing was saved.' };
+  if (!existing?.counted || !data.correction) mockDb.dispatch[date] = { counted: true, name: who, counts, expected, bananas, used };
+  else mockDb.dispatch[date] = { counted: true, name: who, counts, expected, bananas, used: Object.assign({}, existing.used || {}, used) };
+  const savedNow = mockDb.dispatch[date];
   return {
     ok: true, type, date, name: who, written: ['mock'],
-    result: list.map((n) => ({ name: n, expected: expected[n], counted: counts[n], gap: counts[n] - expected[n] })),
+    result: list.map((n) => mockResultRow(date, n, savedNow)),
     bananas: DISPATCH_BANANAS.map((b) => ({ name: b, setUp: true, counted: bananas[b], gap: 'not tracked yet' })),
     bananaNote: '', warnings: [], log: { ok: true, rows: list.length }
   };

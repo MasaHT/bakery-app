@@ -95,19 +95,30 @@ export async function mount(panel) {
     el('day-warnings').innerHTML = renderDayWarnings(el('date').value, '');
   }
 
+  // v49: from December, Gap = Counted + Home closing - Expected (the server sends home:true and an ok flag; green when |gap| < 10).
+  function gapBad(r) {
+    return r.ok != null ? !r.ok : !!r.gap;
+  }
+
   function renderResultHtml(rows, bananas) {
-    let totE = 0, totC = 0, totG = 0, red = 0;
+    let totE = 0, totC = 0, totG = 0, totH = 0, totU = 0, red = 0, small = 0;
+    const withHome = rows.some((r) => r.home);
+    const cols = withHome ? 6 : 4;
     const body = rows.map((r) => {
       totE += r.expected || 0;
       totC += r.counted || 0;
       totG += r.gap || 0;
-      if (r.gap) red++;
+      totH += r.homeRet || 0;
+      totU += r.usedDmg || 0;
+      if (gapBad(r)) red++;
+      else if (r.gap) small++;
       return `
         <tr>
           <td>${esc(displayName(r.name))}</td>
           <td>${num(r.expected)}</td>
           <td>${num(r.counted)}</td>
-          <td class="${r.gap == null ? '' : r.gap ? 'dp-red' : 'dp-ok'}">${signed(r.gap)}</td>
+          ${withHome ? `<td>${num(r.homeRet || 0)}</td><td>${r.usedDmg ? num(r.usedDmg) : ''}</td>` : ''}
+          <td class="${r.gap == null ? '' : gapBad(r) ? 'dp-red' : 'dp-ok'}">${signed(r.gap)}</td>
         </tr>`;
     }).join('');
     const ban = (bananas || []).filter((b) => b.setUp).map((b) => `
@@ -115,18 +126,20 @@ export async function mount(panel) {
         <td>${esc(b.name)}</td>
         <td class="dp-nt">—</td>
         <td>${b.counted == null ? '' : num(b.counted)}</td>
+        ${withHome ? '<td></td><td></td>' : ''}
         <td class="dp-nt">not tracked yet</td>
       </tr>`).join('');
     return `
       <table class="dp-tbl">
-        <tr><th>Product</th><th>Expected</th><th>Counted</th><th>Gap</th></tr>
+        <tr><th>Product</th><th>Expected</th><th>Counted</th>${withHome ? '<th>Home</th><th>Used</th>' : ''}<th>Gap</th></tr>
         ${body}
-        <tr class="dp-tot"><td>Total (${rows.length})</td><td>${num(totE)}</td><td>${num(totC)}</td><td>${signed(totG)}</td></tr>
-        ${ban ? `<tr class="dp-sep"><td colspan="4">Count only, not in totals</td></tr>${ban}` : ''}
+        <tr class="dp-tot"><td>Total (${rows.length})</td><td>${num(totE)}</td><td>${num(totC)}</td>${withHome ? `<td>${num(totH)}</td><td>${totU ? num(totU) : ''}</td>` : ''}<td>${signed(totG)}</td></tr>
+        ${ban ? `<tr class="dp-sep"><td colspan="${cols}">Count only, not in totals</td></tr>${ban}` : ''}
       </table>
+      ${withHome ? '<p class="note dp-formula" style="margin:6px 0 0">Gap = Counted + Home − Expected. Green under 10.</p>' : ''}
       ${red
-        ? `<p class="warn-banner" style="margin:8px 0 0">${red} product(s) don't balance (red). Check for a missed entry or miscount.</p>`
-        : `<p class="note" style="margin:8px 0 0">All ${rows.length} products balance.</p>`}`;
+        ? `<p class="warn-banner" style="margin:8px 0 0">${red} product(s) ${withHome ? 'are off by 10 or more' : "don't balance"} (red). Check for a missed entry or miscount.</p>`
+        : `<p class="note" style="margin:8px 0 0">${small ? `All ${rows.length} products are OK (gaps under 10).` : `All ${rows.length} products balance.`}</p>`}`;
   }
 
   function render() {
@@ -144,22 +157,34 @@ export async function mount(panel) {
     const list = S.products?.length ? S.products.map((p) => p.name) : DISPATCH_PRODUCTS;
     el('required-h').textContent = `Count each product in the room (all ${list.length} required)`;
 
+    // v49: Used/Dmg (breakfast, staff use, damaged) next to Counted. Hidden only when the sheet says it has no such column.
+    const useUsed = S.usedOk !== false;
     const pc = dpPending ? dpPending.payload.counts || {} : null;
-    el('rows').innerHTML = list.map((n) => {
+    const pu = dpPending ? dpPending.payload.usedDmg || {} : {};
+    el('rows').classList.toggle('dp-grid3', useUsed);
+    const usedBox = (n, p, off, pending) => {
+      if (!useUsed) return '';
+      const uid = 'dp-u-' + n.replace(/\W/g, '');
+      const v = pending ? (pu[n] ?? '') : (p.usedDmg == null ? '' : p.usedDmg);
+      return `<input id="${uid}" data-dpu="${esc(n)}" class="${pending ? 'is-pending-cell' : ''}" type="number" min="0" max="99999" step="1" inputmode="numeric" placeholder="0" aria-label="${esc(displayName(n))} used or damaged" value="${esc(v)}"${off ? ' disabled' : ''} />`;
+    };
+    el('rows').innerHTML = (useUsed ? '<span class="dp-h"></span><span class="dp-h">Counted</span><span class="dp-h">Used/Dmg</span>' : '') + list.map((n) => {
       const p = byName[n] || {};
       const id = 'dp-q-' + n.replace(/\W/g, '');
       const isRec = p.counted != null;
       if (pc && !isRec) {
         return `
         <label for="${id}">${esc(displayName(n))} <span class="pending-tag">on this phone</span></label>
-        <input id="${id}" class="is-pending-cell" data-dp="${esc(n)}" type="number" value="${esc(pc[n] ?? '')}" disabled />`;
+        <input id="${id}" class="is-pending-cell" data-dp="${esc(n)}" type="number" value="${esc(pc[n] ?? '')}" disabled />
+        ${usedBox(n, p, true, true)}`;
       }
       return `
         <label for="${id}" class="${isRec ? 'pname' : ''}" style="${isRec ? 'color:var(--red);font-weight:650' : ''}">
           ${esc(displayName(n))}
           ${isRec ? '<span class="already-tag" style="display:inline-block">already entered</span>' : ''}
         </label>
-        <input id="${id}" data-dp="${esc(n)}" type="number" min="0" max="99999" step="1" inputmode="numeric" required value="${p.counted == null ? '' : p.counted}"${locked || !S.writable ? ' disabled' : ''} />`;
+        <input id="${id}" data-dp="${esc(n)}" type="number" min="0" max="99999" step="1" inputmode="numeric" required value="${p.counted == null ? '' : p.counted}"${locked || !S.writable ? ' disabled' : ''} />
+        ${usedBox(n, p, locked || !S.writable, false)}`;
     }).join('');
 
     el('bananas').innerHTML = (S.bananas || []).map((b) => {
@@ -198,7 +223,7 @@ export async function mount(panel) {
     if (diff < 0) windowNote = 'This date is in the future. Count today’s room or up to 3 days back.';
     else if (diff > DISPATCH_BACK_DAYS) windowNote = 'Counts can be entered for today and up to 3 days back only.';
     return {
-      ok: true, date, products: listFor(date).map((name) => ({ name, counted: null })), bananas: [], bananasUnknown: true,
+      ok: true, date, products: listFor(date).map((name) => ({ name, counted: null, usedDmg: null })), bananas: [], bananasUnknown: true,
       counted: false, name: '', writable: !windowNote, windowNote, problems: [], warnings: [], synthetic: true
     };
   }
@@ -206,12 +231,14 @@ export async function mount(panel) {
   function collectTyped() {
     const t = {};
     el('rows').querySelectorAll('input[data-dp]').forEach((i) => { if (!i.disabled && i.value !== '') t[i.dataset.dp] = i.value; });
+    el('rows').querySelectorAll('input[data-dpu]').forEach((i) => { if (!i.disabled && i.value !== '') t['u|' + i.dataset.dpu] = i.value; });
     el('bananas').querySelectorAll('input[data-dpb]').forEach((i) => { if (!i.disabled && i.value !== '') t['b|' + i.dataset.dpb] = i.value; });
     return t;
   }
 
   function putTyped(t) {
     el('rows').querySelectorAll('input[data-dp]').forEach((i) => { if (!i.disabled && t[i.dataset.dp] != null) i.value = t[i.dataset.dp]; });
+    el('rows').querySelectorAll('input[data-dpu]').forEach((i) => { if (!i.disabled && t['u|' + i.dataset.dpu] != null) i.value = t['u|' + i.dataset.dpu]; });
     el('bananas').querySelectorAll('input[data-dpb]').forEach((i) => { if (!i.disabled && t['b|' + i.dataset.dpb] != null) i.value = t['b|' + i.dataset.dpb]; });
   }
 
@@ -318,9 +345,22 @@ export async function mount(panel) {
     el('bananas').querySelectorAll('input[data-dpb]').forEach((i) => {
       bananas[i.dataset.dpb] = i.value.trim();
     });
+    const usedDmg = {};
+    const badUsed = [];
+    el('rows').querySelectorAll('input[data-dpu]').forEach((i) => {
+      const v = i.value.trim();
+      if (v === '') return; // blank = not sent
+      if (!/^\d{1,5}$/.test(v)) badUsed.push(i.dataset.dpu);
+      else usedDmg[i.dataset.dpu] = v;
+    });
 
     if (missing.length) {
       el('save-err').textContent = `Enter a count for every product (0 if none): ${missing.join(', ')}.`;
+      el('save-err').classList.add('show');
+      return;
+    }
+    if (badUsed.length) {
+      el('save-err').textContent = `Used/Dmg: whole number, 0 or more (${badUsed.join(', ')}).`;
       el('save-err').classList.add('show');
       return;
     }
@@ -333,13 +373,14 @@ export async function mount(panel) {
 
     const correction = !!(dpState.counted && el('correct').checked);
     const loaded = { counts: {}, name: dpState.name || '' };
-    (dpState.products || []).forEach((p) => { loaded.counts[p.name] = p.counted; });
+    loaded.usedDmg = {};
+    (dpState.products || []).forEach((p) => { loaded.counts[p.name] = p.counted; loaded.usedDmg[p.name] = p.usedDmg == null ? null : p.usedDmg; });
 
     // Kept on this phone; the sheet still checks it is blank (or that a correction is by Masa or Pascal) when it arrives.
     queueSave({
       screen: 'dispatch',
       action: 'saveDispatchCount',
-      payload: { date: dpLoaded, who, counts, bananas, correction, loaded },
+      payload: { date: dpLoaded, who, counts, bananas, usedDmg, correction, loaded },
       label: `Dispatch count ${dmy(dpLoaded)}`,
       date: dpLoaded,
       meta: { who }
@@ -370,6 +411,7 @@ export async function mount(panel) {
       if (x.state === 'rejected') {
         Object.keys(x.payload.counts || {}).forEach((k) => { back[k] = x.payload.counts[k]; });
         Object.keys(x.payload.bananas || {}).forEach((k) => { if (x.payload.bananas[k] !== '') back['b|' + k] = x.payload.bananas[k]; });
+        Object.keys(x.payload.usedDmg || {}).forEach((k) => { back['u|' + k] = x.payload.usedDmg[k]; });
       }
       setTimeout(() => loadDispatch(true, { typed: back }), 0);
     });

@@ -290,7 +290,7 @@ function dpReportHtml(D, date) {
     D.status === 'notCounted' ? badge('st-amber', '!', 'Count not entered') : D.status === 'partial' ? badge('st-amber', '!', 'Count incomplete') : badge('st-grey', '—', 'Not tracked');
   if (!D.rows) return '<div class="rp-card"><h3>Dispatch room ' + badgeHtml + '</h3><p class="rp-note">' + esc(D.text || '') + '</p></div>';
   var c = D.status !== 'notCounted', T = D.totals;
-  var cell = function (r) { return r.gap == null ? '<td></td>' : '<td class="' + (r.gap ? 'dp-red' : 'dp-ok') + '">' + dpSigned(r.gap) + '</td>'; };
+  var cell = function (r) { return r.gap == null ? '<td></td>' : '<td class="' + ((r.ok != null ? !r.ok : r.gap) ? 'dp-red' : 'dp-ok') + '">' + dpSigned(r.gap) + '</td>'; };
   var main = '<div class="dp-scroll"><table class="dp-tbl"><tr><th>Product</th><th>Open.</th><th>In</th><th>Out</th><th>Exp.' + (c ? '' : ' so far') + '</th><th>Count</th><th>Gap</th></tr>' +
     D.rows.map(function (r) { return '<tr><td>' + esc(r.name) + '</td><td>' + num(r.open || 0) + '</td><td>' + num(r['in']) + '</td><td>' + num(r.out) + '</td><td>' + num(r.expected) + '</td><td>' + (r.counted == null ? '' : num(r.counted)) + '</td>' + cell(r) + '</tr>'; }).join('') +
     '<tr class="dp-tot"><td>Total</td><td>' + num(T.open) + '</td><td>' + num(T['in']) + '</td><td>' + num(T.out) + '</td><td>' + num(T.expected) + '</td><td>' + (T.counted == null ? '' : num(T.counted)) + '</td><td>' + (T.gap == null ? '' : dpSigned(T.gap)) + '</td></tr>' +
