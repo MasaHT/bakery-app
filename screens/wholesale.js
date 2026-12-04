@@ -3,6 +3,7 @@ import {
   PRODUCTS,
   DEFAULT_PRODUCTS,
   TOWN_EXTRAS,
+  RETURN_PRODUCTS,
   DISPLAY_NAMES,
   ST_JOHN_DEFAULTS,
   ST_JOHN_PRODUCTS,
@@ -126,6 +127,15 @@ export async function mount(panel) {
         </div>
       </section>
 
+      <section class="card ret-card" id="ws-ret-card" aria-label="Sent back to dispatch room" hidden>
+        <p id="ws-ret-summary" class="ret-summary" role="status" hidden></p>
+        <button type="button" id="ws-ret-toggle" class="ret-toggle" aria-expanded="false" aria-controls="ws-ret-body">Sent back to dispatch room <span class="ret-caret" aria-hidden="true">▾</span></button>
+        <div id="ws-ret-body" hidden>
+          <p class="note">Bread going back to the dispatch room. It can be sold again. Spoiled bread goes to Used/Dmg there.</p>
+          <div id="ws-ret-rows"></div>
+        </div>
+      </section>
+
       <section class="card cash-section" aria-labelledby="ws-cash-h">
         <h2 id="ws-cash-h">Cash</h2>
         <div class="block" style="margin-bottom:0">
@@ -165,6 +175,8 @@ export async function mount(panel) {
   let sjState = null;
   let recordedSeq = 0;
   let saving = false;
+  let retOk = false; // v50: the sheet has the Sent back column for this day (dateHasEntries.returnedOk)
+  const retOnShop = () => el('shop').value === 'Town' || el('shop').value === 'Home';
 
   setupDateControl(el('date'), el('date-chips'));
 
@@ -284,6 +296,51 @@ export async function mount(panel) {
     });
   }
 
+  // ---- v50: Sent back to the dispatch room (Town and Home only, December on). Collapsed until tapped. ----
+  function renderRetRows() {
+    el('ret-rows').innerHTML = RETURN_PRODUCTS.map((n) => rowHtml(n, 'ret')).join('');
+  }
+
+  function setRetOpen(open) {
+    el('ret-body').hidden = !open;
+    el('ret-toggle').setAttribute('aria-expanded', open ? 'true' : 'false');
+    el('ret-toggle').classList.toggle('open', open);
+    el('ret-card').classList.toggle('open', open);
+    el('ret-body').querySelectorAll('input').forEach((i) => { i.disabled = !open; });
+  }
+
+  // Typed numbers belong to one shop and one day: clear and fold the card when either changes.
+  function resetRet() {
+    el('ret-rows').querySelectorAll('input').forEach((i) => { i.value = ''; });
+    retOk = false;
+    el('ret-card').hidden = true;
+    setRetOpen(false);
+  }
+
+  function retSummaryText(map) {
+    const parts = RETURN_PRODUCTS.filter((n) => map && map[n] && Number(map[n].qty) > 0).map((n) => `${displayName(n)} ${map[n].qty}`);
+    return parts.length ? 'Sent back: ' + parts.join(', ') : '';
+  }
+
+  function syncRetCard(res) {
+    const show = retOnShop() && !!res && res.returnedOk === true;
+    retOk = show;
+    el('ret-card').hidden = !show;
+    el('ret-toggle').disabled = !show;
+    const map = show ? (res.returned || {}) : {};
+    const txt = retSummaryText(map);
+    el('ret-summary').textContent = txt;
+    el('ret-summary').hidden = !txt;
+    el('ret-rows').querySelectorAll('.row').forEach((row) => {
+      const info = map[row.getAttribute('data-product')];
+      row.classList.toggle('recorded', !!info);
+      const tag = row.querySelector('.already-tag');
+      if (tag) tag.textContent = info ? `already entered: ${qtyText(info)}` : '';
+    });
+    if (!show) setRetOpen(false);
+    else if (el('ret-body').hidden) el('ret-body').querySelectorAll('input').forEach((i) => { i.disabled = true; });
+  }
+
   function qtyText(info) {
     if (!info) return '';
     if (info.qty === null || info.qty === undefined) return info.note || 'entered';
@@ -312,6 +369,8 @@ export async function mount(panel) {
     el('cash').closest('.cash-section')?.classList.remove('recorded');
     sjState = null;
     sjRender();
+    el('ret-summary').hidden = true;
+    el('ret-summary').textContent = '';
     el('date-recorded').classList.remove('show');
   }
 
@@ -589,6 +648,7 @@ export async function mount(panel) {
     }
     renderAvailable();
     markCash(res);
+    syncRetCard(res);
     if (!res || !res.hasEntries) return;
     el('date-recorded').classList.add('show');
     if (isSj()) {
@@ -671,9 +731,11 @@ export async function mount(panel) {
 
   // Events
   el('refresh').addEventListener('click', checkDateRecorded);
-  el('date').addEventListener('change', checkDateRecorded);
+  el('ret-toggle').addEventListener('click', () => setRetOpen(el('ret-body').hidden));
+  el('date').addEventListener('change', () => { resetRet(); checkDateRecorded(); });
   el('shop').addEventListener('change', () => {
     try { localStorage.setItem('bakery.shop', el('shop').value); } catch (e) {}
+    resetRet();
     applyShopState();
     checkDateRecorded();
   });
@@ -733,6 +795,7 @@ export async function mount(panel) {
     const morning = collect('morning', true);
     const afternoon = collect('afternoon', true);
     const stock = collectStock();
+    const returned = retOk && retOnShop() ? collect('ret', true) : [];
     const cashVal = el('cash').value !== '' ? Number(el('cash').value) : 0;
     const hasCash = cashVal > 0;
     const sjRepl = sj && el('sj-replace-bal').checked;
@@ -746,14 +809,14 @@ export async function mount(panel) {
 
     const hasEntry = sj
       ? !!(collect('delivery', false).length || collect('delivery2', false).length || el('paidAmount').value !== '' || sjRepl || sjRestore)
-      : !!(morning.length || afternoon.length || stock.length || hasCash);
+      : !!(morning.length || afternoon.length || stock.length || hasCash || returned.length);
 
     const allHo = sj ? [] : collectHandovers();
     const handovers = allHo.filter((h) => !hoBlank(h));
     const hoBad = sj ? 0 : checkHandovers(allHo);
 
     if (!hasEntry && !handovers.length) {
-      formErr.textContent = sj ? 'Enter a delivery or Paid amount.' : 'Enter a delivery, stock left, Out, cash, or handover.';
+      formErr.textContent = sj ? 'Enter a delivery or Paid amount.' : 'Enter a delivery, stock left, Out, cash, sent back, or handover.';
       formErr.classList.add('show');
       return;
     }
@@ -792,6 +855,7 @@ export async function mount(panel) {
         hasEntry,
         handovers
       };
+      if (returned.length) body.returned = returned;
     }
 
     if ((sjRepl || sjRestore) && looksOffline()) {
@@ -809,6 +873,7 @@ export async function mount(panel) {
     saved.textContent = `${TEXT.waiting} (${shopLabel}, ${dmy(dateVal)}).`;
     saved.classList.add('show');
     notifySaved('Saved on this phone');
+    setRetOpen(false);
     panel.querySelectorAll('#ws-entry input[type="number"]').forEach((inp) => { inp.value = ''; });
     panel.querySelectorAll('#ws-entry input[type="checkbox"]').forEach((cb) => {
       cb.checked = false;
@@ -846,6 +911,8 @@ export async function mount(panel) {
   } catch (e) {}
 
   renderInitialRows();
+  renderRetRows();
+  setRetOpen(false);
   applyShopState();
   await checkDateRecorded();
 }

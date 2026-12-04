@@ -780,3 +780,19 @@ input.is-pending-cell { background: #fff6dd; border-color: #e0b44c; }
 /* v48: Cash card "already entered" (same look as the product rows) */
 .cash-section.recorded #ws-cash { border-color: var(--red-border); background: #fffafa; }
 .cash-already { margin: 8px 0 0; font-weight: 650; }
+
+/* v50: Sent back to the dispatch room */
+.ret-card { padding: 8px 12px; }
+.ret-summary { margin: 2px 0 8px; font-size: 0.9rem; font-weight: 600; color: var(--green); background: var(--green-bg); border-radius: 6px; padding: 6px 8px; overflow-wrap: anywhere; }
+.ret-toggle {
+  width: 100%; min-height: 44px; border-radius: 8px; border: 1px dashed var(--border); background: var(--surface-alt);
+  color: var(--text); font: inherit; font-weight: 650; cursor: pointer; display: flex; justify-content: space-between; align-items: center; padding: 6px 12px;
+}
+.ret-toggle .ret-caret { transition: transform 0.15s; color: var(--muted); }
+.ret-toggle.open .ret-caret { transform: rotate(180deg); }
+.ret-card.open .ret-toggle { border-style: solid; }
+#ws-ret-body { margin-top: 10px; }
+.dp-back .dp-back-tbl { margin-top: 4px; }
+.dp-tbl7 { font-size: 0.78rem; }
+.dp-tbl7 th, .dp-tbl7 td { padding: 5px 3px; }
+.dp-tbl7 th { font-size: 0.7rem; }

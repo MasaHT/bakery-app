@@ -48,6 +48,7 @@ export async function mount(panel) {
     <p id="dp-source" class="note lastknown-note" hidden></p>
 
     <div id="dp-content">
+      <section class="card dp-back" id="dp-back" aria-label="Sent back to the dispatch room" hidden></section>
       <form id="dp-form" novalidate>
         <div id="dp-warnings"></div>
 
@@ -100,16 +101,19 @@ export async function mount(panel) {
     return r.ok != null ? !r.ok : !!r.gap;
   }
 
-  function renderResultHtml(rows, bananas) {
-    let totE = 0, totC = 0, totG = 0, totH = 0, totU = 0, red = 0, small = 0;
+  // v50: with the sheet change applied (backOk) a Back column shows what Town and Home sent back into the room.
+  function renderResultHtml(rows, bananas, backOk) {
+    let totE = 0, totC = 0, totG = 0, totH = 0, totU = 0, totB = 0, red = 0, small = 0;
     const withHome = rows.some((r) => r.home);
-    const cols = withHome ? 6 : 4;
+    const withBack = withHome && !!backOk;
+    const cols = (withHome ? 6 : 4) + (withBack ? 1 : 0);
     const body = rows.map((r) => {
       totE += r.expected || 0;
       totC += r.counted || 0;
       totG += r.gap || 0;
       totH += r.homeRet || 0;
       totU += r.usedDmg || 0;
+      totB += r.back || 0;
       if (gapBad(r)) red++;
       else if (r.gap) small++;
       return `
@@ -117,7 +121,7 @@ export async function mount(panel) {
           <td>${esc(displayName(r.name))}</td>
           <td>${num(r.expected)}</td>
           <td>${num(r.counted)}</td>
-          ${withHome ? `<td>${num(r.homeRet || 0)}</td><td>${r.usedDmg ? num(r.usedDmg) : ''}</td>` : ''}
+          ${withHome ? `<td>${num(r.homeRet || 0)}</td>${withBack ? `<td>${r.back ? num(r.back) : ''}</td>` : ''}<td>${r.usedDmg ? num(r.usedDmg) : ''}</td>` : ''}
           <td class="${r.gap == null ? '' : gapBad(r) ? 'dp-red' : 'dp-ok'}">${signed(r.gap)}</td>
         </tr>`;
     }).join('');
@@ -126,20 +130,34 @@ export async function mount(panel) {
         <td>${esc(b.name)}</td>
         <td class="dp-nt">—</td>
         <td>${b.counted == null ? '' : num(b.counted)}</td>
-        ${withHome ? '<td></td><td></td>' : ''}
+        ${withHome ? '<td></td><td></td>' : ''}${withBack ? '<td></td>' : ''}
         <td class="dp-nt">not tracked yet</td>
       </tr>`).join('');
     return `
-      <table class="dp-tbl">
-        <tr><th>Product</th><th>Expected</th><th>Counted</th>${withHome ? '<th>Home</th><th>Used</th>' : ''}<th>Gap</th></tr>
+      <table class="dp-tbl${withBack ? ' dp-tbl7' : ''}">
+        <tr><th>Product</th><th>Expected</th><th>Counted</th>${withHome ? `<th>Home</th>${withBack ? '<th>Back</th>' : ''}<th>Used</th>` : ''}<th>Gap</th></tr>
         ${body}
-        <tr class="dp-tot"><td>Total (${rows.length})</td><td>${num(totE)}</td><td>${num(totC)}</td>${withHome ? `<td>${num(totH)}</td><td>${totU ? num(totU) : ''}</td>` : ''}<td>${signed(totG)}</td></tr>
+        <tr class="dp-tot"><td>Total (${rows.length})</td><td>${num(totE)}</td><td>${num(totC)}</td>${withHome ? `<td>${num(totH)}</td>${withBack ? `<td>${totB ? num(totB) : ''}</td>` : ''}<td>${totU ? num(totU) : ''}</td>` : ''}<td>${signed(totG)}</td></tr>
         ${ban ? `<tr class="dp-sep"><td colspan="${cols}">Count only, not in totals</td></tr>${ban}` : ''}
       </table>
-      ${withHome ? '<p class="note dp-formula" style="margin:6px 0 0">Gap = Counted + Home − Expected. Green under 10.</p>' : ''}
+      ${withHome ? `<p class="note dp-formula" style="margin:6px 0 0">Gap = Counted + Home${withBack ? ' + Back' : ''} − Expected. Green under 10.</p>` : ''}
       ${red
         ? `<p class="warn-banner" style="margin:8px 0 0">${red} product(s) ${withHome ? 'are off by 10 or more' : "don't balance"} (red). Check for a missed entry or miscount.</p>`
         : `<p class="note" style="margin:8px 0 0">${small ? `All ${rows.length} products are OK (gaps under 10).` : `All ${rows.length} products balance.`}</p>`}`;
+  }
+
+  // v50: read-only. Town and Home type "Sent back" on their Wholesale screens; the room only checks it here.
+  function renderBack(S) {
+    const box = el('back');
+    if (!S || S.backOk !== true) { box.hidden = true; box.innerHTML = ''; return; }
+    const rows = (S.products || []).filter((p) => (p.backTown || 0) > 0 || (p.backHome || 0) > 0);
+    box.hidden = false;
+    box.innerHTML = `<p class="dp-sub" style="margin-top:0">Sent back to the room today</p>` + (rows.length ? `
+      <table class="dp-tbl dp-back-tbl">
+        <tr><th>Product</th><th>Town</th><th>Home</th></tr>
+        ${rows.map((p) => `<tr><td>${esc(displayName(p.name))}</td><td>${p.backTown ? num(p.backTown) : ''}</td><td>${p.backHome ? num(p.backHome) : ''}</td></tr>`).join('')}
+      </table>
+      <p class="note" style="margin:6px 0 0">Typed by Town and Home. Read only. Do not add it to your count.</p>` : '<p class="note" style="margin:0">Nothing sent back yet.</p>');
   }
 
   function render() {
@@ -151,6 +169,8 @@ export async function mount(panel) {
       ...(S.problems || []).map((p) => `<p class="warn-banner">${esc(p)}</p>`),
       ...(S.warnings || []).map((w) => `<p class="warn-banner">⚠ ${esc(w)} You can still save.</p>`)
     ].join('');
+
+    renderBack(S);
 
     const byName = {};
     (S.products || []).forEach((p) => { byName[p.name] = p; });
@@ -211,7 +231,7 @@ export async function mount(panel) {
 
     if (S.counted && S.result) {
       el('result').hidden = false;
-      el('result').innerHTML = `<h3>Saved count${S.name ? ` · counted by ${esc(S.name)}` : ''}</h3>${renderResultHtml(S.result, S.bananas)}`;
+      el('result').innerHTML = `<h3>Saved count${S.name ? ` · counted by ${esc(S.name)}` : ''}</h3>${renderResultHtml(S.result, S.bananas, S.backOk)}`;
     } else {
       el('result').hidden = true;
       el('result').innerHTML = '';

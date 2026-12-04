@@ -96,7 +96,7 @@ const mockDb = (() => {
     bananas: { 'Banana cake': 4, 'Banana slice': 2 }
   };
 
-  return { wholesale, expenses, production, dispatch, handoverIds: new Set() };
+  return { wholesale, expenses, production, dispatch, returns: {}, handoverIds: new Set() };
 })();
 
 function mockDateHasEntries(date, shop) {
@@ -140,6 +140,14 @@ function mockDateHasEntries(date, shop) {
   });
   const hasEntries = Object.keys(rec.morning).length > 0 || Object.keys(rec.afternoon).length > 0 || Object.keys(rec.stock).length > 0 || rec.cash != null;
   const out = { hasEntries, date, shop, morning: { ...rec.morning }, afternoon: { ...rec.afternoon }, stock: { ...rec.stock }, available };
+  // v50: Sent back (Town and Home, December on). Test hook 'bakery.practice.oldscript' leaves it out, like the v49 script does.
+  let oldScriptRet = false;
+  try { oldScriptRet = localStorage.getItem('bakery.practice.oldscript') === '1'; } catch (e) {}
+  if (!oldScriptRet && (shop === 'Town' || shop === 'Home')) {
+    out.returnedOk = date >= RET_FROM;
+    out.returned = out.returnedOk ? { ...(mockDb.returns[key] || {}) } : {};
+    if (Object.keys(out.returned).length) out.hasEntries = true;
+  }
   // v48: same as the sheet script. Test hook 'bakery.practice.oldscript' = leave `cash` out, like the v47 script does.
   let oldScript = false;
   try { oldScript = localStorage.getItem('bakery.practice.oldscript') === '1'; } catch (e) {}
@@ -169,6 +177,7 @@ function mockSaveEntryWithHandovers(data) {
 
   const hasEntry = !!data.hasEntry;
   if (!hasEntry && !hoList.length) return { ok: false, error: 'qty_required' };
+  const retIn = Array.isArray(data.returned) ? data.returned : [];
 
   let wholesale = null;
   let rows = 0;
@@ -221,6 +230,17 @@ function mockSaveEntryWithHandovers(data) {
     }
 
     const notes = [];
+    if (retIn.length) {
+      if (!(shop === 'Town' || shop === 'Home') || data.date < RET_FROM) notes.push('Sent back is only for Home and Town from December. Not written.');
+      else retIn.forEach((it) => {
+        const q = Number(it.qty);
+        if (!(q > 0) && !(it.explicitZero && q === 0)) return;
+        const have = mockDb.returns[key] && mockDb.returns[key][it.name];
+        if (have && !replace) { skipped.push({ product: it.name, field: 'ret' }); return; }
+        (mockDb.returns[key] = mockDb.returns[key] || {})[it.name] = { qty: q, src: 'wholesale' };
+        written.push({ product: it.name, field: 'ret' }); rows++;
+      });
+    }
     if (dow === 1 && shop === 'Town') notes.push('Monday — no Town opening stock');
     if (shop === 'Town' && (data.stock || []).length) {
       const nextDow = dowOf(addDays(data.date, 1));
@@ -409,6 +429,13 @@ function mockSaveProduction(data) {
 // "what the room should hold" figures (the real numbers come from the sheet; these are only for practice).
 const DP_NEW_FROM = '2026-12-01';
 const MOCK_HOME = { Mandazi: 35, Obama: 70 };
+const RET_FROM = '2026-12-01';
+const RET_NAME = { Chintuwisa: 'Ntuwisa' }; // dispatch name -> shop screen name
+function mockBack(date, name) {
+  const n = RET_NAME[name] || name;
+  const t = mockDb.returns[`${date}|Town`]?.[n]?.qty || 0, h = mockDb.returns[`${date}|Home`]?.[n]?.qty || 0;
+  return { backTown: t, backHome: h, back: t + h };
+}
 const MOCK_BASE = { Puff: 297, Mandazi: 402, Obama: 260, Chintuwisa: 36, Baguma: 72, 'Bin Laden': 45, Coil: 1 };
 
 function mockReadDispatch(date) {
@@ -420,11 +447,11 @@ function mockReadDispatch(date) {
 
   const list = date >= DISPATCH_COIL_FROM ? [...DISPATCH_PRODUCTS, DISPATCH_COIL] : [...DISPATCH_PRODUCTS];
   const saved = mockDb.dispatch[date];
-  const products = list.map((name) => ({ name, counted: saved ? (saved.counts[name] ?? null) : null, ...(date >= DP_NEW_FROM ? { usedDmg: saved ? (saved.used?.[name] ?? null) : null } : {}) }));
+  const products = list.map((name) => ({ name, counted: saved ? (saved.counts[name] ?? null) : null, ...(date >= DP_NEW_FROM ? { usedDmg: saved ? (saved.used?.[name] ?? null) : null } : {}), ...(date >= RET_FROM ? { backTown: mockBack(date, name).backTown, backHome: mockBack(date, name).backHome } : {}) }));
   const bananas = DISPATCH_BANANAS.map((name) => ({ name, setUp: true, counted: saved ? (saved.bananas[name] ?? null) : null }));
   const counted = !!(saved && saved.counted);
   const out = {
-    ok: true, date, layoutOk: true, usedOk: date >= DP_NEW_FROM, problems: [], writable: !windowNote, windowNote, products, bananas, bananaNote: '',
+    ok: true, date, layoutOk: true, usedOk: date >= DP_NEW_FROM, backOk: date >= RET_FROM, problems: [], writable: !windowNote, windowNote, products, bananas, bananaNote: '',
     counted, complete: counted && products.every((p) => p.counted != null), name: saved ? saved.name : '', admins: ['Masa', 'Masateru', 'Pascal'],
     warnings: counted ? [] : [`Night production ${dmy(addDays(date, -1))} check: make sure night & day production are entered before final gap check.`], readMs: 110
   };
@@ -435,8 +462,8 @@ function mockReadDispatch(date) {
 function mockResultRow(date, name, saved) {
   const c = saved.counts[name] ?? 0;
   if (date < DP_NEW_FROM) return { name, expected: saved.expected[name] ?? 0, counted: c, gap: c - (saved.expected[name] ?? 0) };
-  const used = saved.used?.[name] ?? 0, home = MOCK_HOME[name] ?? 0, exp = (MOCK_BASE[name] ?? c) - used, gap = c + home - exp;
-  return { name, expected: exp, counted: c, home: true, homeRet: home, usedDmg: saved.used?.[name] ?? null, gap, ok: Math.abs(gap) < 10 };
+  const used = saved.used?.[name] ?? 0, home = MOCK_HOME[name] ?? 0, bk = date >= RET_FROM ? mockBack(date, name) : { back: 0, backTown: 0, backHome: 0 }, exp = (MOCK_BASE[name] ?? c) - used + bk.back, gap = c + home + bk.back - exp;
+  return { name, expected: exp, counted: c, home: true, homeRet: home, back: bk.back, backTown: bk.backTown, backHome: bk.backHome, usedDmg: saved.used?.[name] ?? null, gap, ok: Math.abs(gap) < 10 };
 }
 
 function mockSaveDispatchCount(data) {

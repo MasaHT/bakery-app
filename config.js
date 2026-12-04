@@ -56,6 +56,9 @@ export const DEFAULT_PRODUCTS = [
   'Bin Laden'
 ];
 
+// v50: the 10 products that can be sent back to the dispatch room (same rows as the dispatch count), in the order of the shop screens.
+export const RETURN_PRODUCTS = ['Baguma', 'Obama', 'Ntuwisa', 'Triangle', 'Sultan', 'Pop', 'Bin Laden', 'Puff', 'Mandazi', 'Coil'];
+
 export const TOWN_EXTRAS = ['Drinks', 'Milk', 'Coil'];
 
 // Official key stays 'Bin Laden'; 4 Corner is shown as an alias so one row is used.
