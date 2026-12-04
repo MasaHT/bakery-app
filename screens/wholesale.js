@@ -131,7 +131,7 @@ export async function mount(panel) {
         <p id="ws-ret-summary" class="ret-summary" role="status" hidden></p>
         <button type="button" id="ws-ret-toggle" class="ret-toggle" aria-expanded="false" aria-controls="ws-ret-body">Sent back to dispatch room <span class="ret-caret" aria-hidden="true">▾</span></button>
         <div id="ws-ret-body" hidden>
-          <p class="note">Bread going back to the dispatch room. It can be sold again. Spoiled bread goes to Used/Dmg there.</p>
+          <p class="note">Bread going back to the dispatch room. Do not count it in Stock left. It can be sold again; spoiled bread goes to Used/Dmg there.</p>
           <div id="ws-ret-rows"></div>
         </div>
       </section>
