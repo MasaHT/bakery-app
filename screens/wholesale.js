@@ -147,7 +147,7 @@ export async function mount(panel) {
       <label class="replace-day" for="ws-replace-day">
         <input type="checkbox" id="ws-replace-day" name="replaceDay" />
         <span><strong>Replace this day</strong>
-          <small>Leave unticked to only fill empty cells. Tick to overwrite this day's numbers for this shop. To make a delivery 0, tick this and type 0; an empty box is left alone.</small>
+          <small>Tick to edit saved numbers.</small>
         </span>
       </label>
 
