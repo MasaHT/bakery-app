@@ -131,7 +131,9 @@ export async function mount(panel) {
         <p id="ws-ret-summary" class="ret-summary" role="status" hidden></p>
         <button type="button" id="ws-ret-toggle" class="ret-toggle" aria-expanded="false" aria-controls="ws-ret-body">Sent back to dispatch room <span class="ret-caret" aria-hidden="true">▾</span></button>
         <div id="ws-ret-body" hidden>
-          <p class="note">Bread going back to the dispatch room. Do not count it in Stock left. It can be sold again; spoiled bread goes to Used/Dmg there.</p>
+          <p class="note">Don't count returned bread in Stock left.</p>
+          <label class="ret-all"><input type="checkbox" id="ws-ret-all" /> All Stock left sent back</label>
+          <p id="ws-ret-all-hint" class="ret-all-hint" role="status" hidden></p>
           <div id="ws-ret-rows"></div>
         </div>
       </section>
@@ -176,7 +178,10 @@ export async function mount(panel) {
   let recordedSeq = 0;
   let saving = false;
   let retOk = false; // v50: the sheet has the Sent back column for this day (dateHasEntries.returnedOk)
-  const retOnShop = () => el('shop').value === 'Town' || el('shop').value === 'Home';
+  // v51: Town, Home and Wakawaka (never St. John's). The tick moves every Stock left number into Sent back.
+  const retOnShop = () => ['Town', 'Home', 'Bypass/Wakawaka'].includes(el('shop').value);
+  let retAllSheet = false; // v51: the tick is already saved in the sheet for this shop/day (dateHasEntries.returnedAll)
+  let retAllMemo = null;   // v51: what the boxes held before ticking, so unticking puts it back
 
   setupDateControl(el('date'), el('date-chips'));
 
@@ -301,6 +306,57 @@ export async function mount(panel) {
     el('ret-rows').innerHTML = RETURN_PRODUCTS.map((n) => rowHtml(n, 'ret')).join('');
   }
 
+  // ---- v51: "All Stock left sent back" tick ----
+  const stockIn = (n) => panel.querySelector(`input[data-kind="stock"][data-name="${CSS.escape(n)}"]`);
+  const outIn = (n) => panel.querySelector(`input[data-soldout="${CSS.escape(n)}"]`);
+  const retIn = (n) => el('ret-rows').querySelector(`input[data-name="${CSS.escape(n)}"]`);
+  const recStock = (n) => { const i = lastRecorded && lastRecorded.stock && lastRecorded.stock[n]; return i && Number(i.qty) > 0 ? Number(i.qty) : 0; };
+  function setStockLock(n, on) {
+    const i = stockIn(n), o = outIn(n), row = i && i.closest('.row');
+    if (i) i.readOnly = on;
+    if (o) o.disabled = on;
+    if (row) row.classList.toggle('ret-locked', on);
+  }
+  function retAllHint(text) { el('ret-all-hint').textContent = text || ''; el('ret-all-hint').hidden = !text; }
+  function applyRetAll(on) {
+    if (on) {
+      retAllMemo = {};
+      let fromSheet = 0;
+      RETURN_PRODUCTS.forEach((n) => {
+        let i = stockIn(n);
+        const typed = i && i.value !== '' ? Number(i.value) : null, saved = recStock(n);
+        const left = typed !== null ? typed : saved;
+        if (!i && !(left > 0)) return;
+        if (!i) i = addProductRow('stock', n, true)?.querySelector('input[type="number"]');
+        if (!i) return;
+        const r = retIn(n), o = outIn(n);
+        retAllMemo[n] = { stock: i.value, out: !!(o && o.checked), ret: r ? r.value : '' };
+        if (left > 0 && r) r.value = String((r.value !== '' ? Number(r.value) : 0) + left);
+        if (typed === null && saved > 0) fromSheet++;
+        i.value = '0'; if (o) { o.checked = true; o.closest('.sold')?.classList.add('is-out'); }
+        setStockLock(n, true);
+      });
+      retAllHint(fromSheet && !el('replace-day').checked ? 'Stock left is already saved. Tick Replace this day.' : '');
+    } else {
+      Object.keys(retAllMemo || {}).forEach((n) => {
+        const m = retAllMemo[n], i = stockIn(n), o = outIn(n), r = retIn(n);
+        if (i) i.value = m.stock;
+        if (o) { o.checked = m.out; o.closest('.sold')?.classList.toggle('is-out', m.out); }
+        if (r) r.value = m.ret;
+        setStockLock(n, false);
+      });
+      retAllMemo = null;
+      retAllHint(retAllSheet && !el('replace-day').checked ? 'To untick, tick Replace this day.' : '');
+    }
+    renderAvailable();
+  }
+  // What the save sends: true when ticked, false only to untick a saved tick, nothing otherwise (old sheets / no change).
+  function retAllPayload() {
+    const on = el('ret-all').checked;
+    if (on) return true;
+    return retAllSheet ? false : undefined;
+  }
+
   function setRetOpen(open) {
     el('ret-body').hidden = !open;
     el('ret-toggle').setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -311,6 +367,8 @@ export async function mount(panel) {
 
   // Typed numbers belong to one shop and one day: clear and fold the card when either changes.
   function resetRet() {
+    if (retAllMemo) applyRetAll(false);
+    el('ret-all').checked = false; retAllSheet = false; retAllHint('');
     el('ret-rows').querySelectorAll('input').forEach((i) => { i.value = ''; });
     retOk = false;
     el('ret-card').hidden = true;
@@ -328,7 +386,9 @@ export async function mount(panel) {
     el('ret-card').hidden = !show;
     el('ret-toggle').disabled = !show;
     const map = show ? (res.returned || {}) : {};
-    const txt = retSummaryText(map);
+    retAllSheet = show && res.returnedAll === true;
+    if (!retAllMemo) el('ret-all').checked = retAllSheet;
+    const txt = [retSummaryText(map), retAllSheet ? 'All Stock left sent back ✓' : ''].filter(Boolean).join(' · ');
     el('ret-summary').textContent = txt;
     el('ret-summary').hidden = !txt;
     el('ret-rows').querySelectorAll('.row').forEach((row) => {
@@ -732,6 +792,7 @@ export async function mount(panel) {
   // Events
   el('refresh').addEventListener('click', checkDateRecorded);
   el('ret-toggle').addEventListener('click', () => setRetOpen(el('ret-body').hidden));
+  el('ret-all').addEventListener('change', () => applyRetAll(el('ret-all').checked));
   el('date').addEventListener('change', () => { resetRet(); checkDateRecorded(); });
   el('shop').addEventListener('change', () => {
     try { localStorage.setItem('bakery.shop', el('shop').value); } catch (e) {}
@@ -740,6 +801,8 @@ export async function mount(panel) {
     checkDateRecorded();
   });
   el('replace-day').addEventListener('change', () => {
+    if (el('ret-all').checked && retAllMemo) retAllHint(RETURN_PRODUCTS.some((n) => recStock(n) > 0) && !el('replace-day').checked ? 'Stock left is already saved. Tick Replace this day.' : '');
+    else if (!el('ret-all').checked && retAllSheet) retAllHint(el('replace-day').checked ? '' : 'To untick, tick Replace this day.');
     renderAvailable();
     if (isSj()) sjRender();
   });
@@ -796,6 +859,7 @@ export async function mount(panel) {
     const afternoon = collect('afternoon', true);
     const stock = collectStock();
     const returned = retOk && retOnShop() ? collect('ret', true) : [];
+    const returnedAll = retOk && retOnShop() ? retAllPayload() : undefined; // v51
     const cashVal = el('cash').value !== '' ? Number(el('cash').value) : 0;
     const hasCash = cashVal > 0;
     const sjRepl = sj && el('sj-replace-bal').checked;
@@ -809,7 +873,7 @@ export async function mount(panel) {
 
     const hasEntry = sj
       ? !!(collect('delivery', false).length || collect('delivery2', false).length || el('paidAmount').value !== '' || sjRepl || sjRestore)
-      : !!(morning.length || afternoon.length || stock.length || hasCash || returned.length);
+      : !!(morning.length || afternoon.length || stock.length || hasCash || returned.length || returnedAll !== undefined);
 
     const allHo = sj ? [] : collectHandovers();
     const handovers = allHo.filter((h) => !hoBlank(h));
@@ -856,6 +920,7 @@ export async function mount(panel) {
         handovers
       };
       if (returned.length) body.returned = returned;
+      if (returnedAll !== undefined) body.returnedAll = returnedAll;
     }
 
     if ((sjRepl || sjRestore) && looksOffline()) {
@@ -874,6 +939,7 @@ export async function mount(panel) {
     saved.classList.add('show');
     notifySaved('Saved on this phone');
     setRetOpen(false);
+    Object.keys(retAllMemo || {}).forEach((n) => setStockLock(n, false)); retAllMemo = null; retAllHint(''); // v51
     panel.querySelectorAll('#ws-entry input[type="number"]').forEach((inp) => { inp.value = ''; });
     panel.querySelectorAll('#ws-entry input[type="checkbox"]').forEach((cb) => {
       cb.checked = false;

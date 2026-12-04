@@ -150,14 +150,16 @@ export async function mount(panel) {
   function renderBack(S) {
     const box = el('back');
     if (!S || S.backOk !== true) { box.hidden = true; box.innerHTML = ''; return; }
-    const rows = (S.products || []).filter((p) => (p.backTown || 0) > 0 || (p.backHome || 0) > 0);
+    const waka = S.backWakaOk === true; // v51: Wakawaka column once the sheet has it
+    const rows = (S.products || []).filter((p) => (p.backTown || 0) > 0 || (p.backHome || 0) > 0 || (waka && (p.backWaka || 0) > 0));
+    const all = S.backAll || {}, ticked = [['town', 'Town'], ['home', 'Home'], ['waka', 'Wakawaka']].filter(([k]) => all[k]).map(([, l]) => l);
     box.hidden = false;
-    box.innerHTML = `<p class="dp-sub" style="margin-top:0">Sent back to the room today</p>` + (rows.length ? `
+    box.innerHTML = `<p class="dp-sub" style="margin-top:0">Sent back to the room today</p>` + (ticked.length ? `<p class="note" style="margin:0 0 6px">All Stock left sent back: ${esc(ticked.join(', '))}</p>` : '') + (rows.length ? `
       <table class="dp-tbl dp-back-tbl">
-        <tr><th>Product</th><th>Town</th><th>Home</th></tr>
-        ${rows.map((p) => `<tr><td>${esc(displayName(p.name))}</td><td>${p.backTown ? num(p.backTown) : ''}</td><td>${p.backHome ? num(p.backHome) : ''}</td></tr>`).join('')}
+        <tr><th>Product</th><th>Town</th><th>Home</th>${waka ? '<th>Waka</th>' : ''}</tr>
+        ${rows.map((p) => `<tr><td>${esc(displayName(p.name))}</td><td>${p.backTown ? num(p.backTown) : ''}</td><td>${p.backHome ? num(p.backHome) : ''}</td>${waka ? `<td>${p.backWaka ? num(p.backWaka) : ''}</td>` : ''}</tr>`).join('')}
       </table>
-      <p class="note" style="margin:6px 0 0">Typed by Town and Home. Read only. Do not add it to your count.</p>` : '<p class="note" style="margin:0">Nothing sent back yet.</p>');
+      <p class="note" style="margin:6px 0 0">Typed by the shops. Read only. Don't add it to your count.</p>` : '<p class="note" style="margin:0">Nothing sent back yet.</p>');
   }
 
   function render() {

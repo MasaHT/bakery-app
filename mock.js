@@ -143,10 +143,11 @@ function mockDateHasEntries(date, shop) {
   // v50: Sent back (Town and Home, December on). Test hook 'bakery.practice.oldscript' leaves it out, like the v49 script does.
   let oldScriptRet = false;
   try { oldScriptRet = localStorage.getItem('bakery.practice.oldscript') === '1'; } catch (e) {}
-  if (!oldScriptRet && (shop === 'Town' || shop === 'Home')) {
+  if (!oldScriptRet && RET_SHOPS.includes(shop)) { // v51: + Wakawaka, + the tick
     out.returnedOk = date >= RET_FROM;
     out.returned = out.returnedOk ? { ...(mockDb.returns[key] || {}) } : {};
-    if (Object.keys(out.returned).length) out.hasEntries = true;
+    out.returnedAll = out.returnedOk && !!(mockDb.retAll && mockDb.retAll[key]);
+    if (Object.keys(out.returned).length || out.returnedAll) out.hasEntries = true;
   }
   // v48: same as the sheet script. Test hook 'bakery.practice.oldscript' = leave `cash` out, like the v47 script does.
   let oldScript = false;
@@ -230,8 +231,19 @@ function mockSaveEntryWithHandovers(data) {
     }
 
     const notes = [];
+    const allIn = data.returnedAll === true ? true : (data.returnedAll === false ? false : null); // v51
+    if (allIn !== null && RET_SHOPS.includes(shop) && data.date >= RET_FROM) {
+      mockDb.retAll = mockDb.retAll || {};
+      const was = !!mockDb.retAll[key];
+      const left = allIn ? Object.keys(rec.stock).filter((n) => RET_APP.includes(n) && Number(rec.stock[n].qty) > 0) : [];
+      if (left.length) { notes.push('All Stock left sent back not ticked: Stock left is not 0 in the sheet for ' + left.join(', ') + '. Use Replace this day.'); skipped.push({ field: 'retAll' }); }
+      else if (allIn !== was) {
+        if (!allIn && !replace) { notes.push('To untick All Stock left sent back, use Replace this day.'); skipped.push({ field: 'retAll' }); }
+        else { mockDb.retAll[key] = allIn; written.push({ field: 'retAll' }); rows++; }
+      }
+    }
     if (retIn.length) {
-      if (!(shop === 'Town' || shop === 'Home') || data.date < RET_FROM) notes.push('Sent back is only for Home and Town from December. Not written.');
+      if (!RET_SHOPS.includes(shop) || data.date < RET_FROM) notes.push('Sent back is only for Town, Home and Wakawaka from December. Not written.');
       else retIn.forEach((it) => {
         const q = Number(it.qty);
         if (!(q > 0) && !(it.explicitZero && q === 0)) return;
@@ -430,11 +442,13 @@ function mockSaveProduction(data) {
 const DP_NEW_FROM = '2026-12-01';
 const MOCK_HOME = { Mandazi: 35, Obama: 70 };
 const RET_FROM = '2026-12-01';
+const RET_SHOPS = ['Town', 'Home', 'Bypass/Wakawaka']; // v51: + Wakawaka
+const RET_APP = ['Puff', 'Mandazi', 'Obama', 'Triangle', 'Sultan', 'Pop', 'Ntuwisa', 'Baguma', 'Bin Laden', 'Coil'];
 const RET_NAME = { Chintuwisa: 'Ntuwisa' }; // dispatch name -> shop screen name
 function mockBack(date, name) {
   const n = RET_NAME[name] || name;
-  const t = mockDb.returns[`${date}|Town`]?.[n]?.qty || 0, h = mockDb.returns[`${date}|Home`]?.[n]?.qty || 0;
-  return { backTown: t, backHome: h, back: t + h };
+  const t = mockDb.returns[`${date}|Town`]?.[n]?.qty || 0, h = mockDb.returns[`${date}|Home`]?.[n]?.qty || 0, k = mockDb.returns[`${date}|Bypass/Wakawaka`]?.[n]?.qty || 0;
+  return { backTown: t, backHome: h, backWaka: k, back: t + h + k };
 }
 const MOCK_BASE = { Puff: 297, Mandazi: 402, Obama: 260, Chintuwisa: 36, Baguma: 72, 'Bin Laden': 45, Coil: 1 };
 
@@ -447,11 +461,11 @@ function mockReadDispatch(date) {
 
   const list = date >= DISPATCH_COIL_FROM ? [...DISPATCH_PRODUCTS, DISPATCH_COIL] : [...DISPATCH_PRODUCTS];
   const saved = mockDb.dispatch[date];
-  const products = list.map((name) => ({ name, counted: saved ? (saved.counts[name] ?? null) : null, ...(date >= DP_NEW_FROM ? { usedDmg: saved ? (saved.used?.[name] ?? null) : null } : {}), ...(date >= RET_FROM ? { backTown: mockBack(date, name).backTown, backHome: mockBack(date, name).backHome } : {}) }));
+  const products = list.map((name) => ({ name, counted: saved ? (saved.counts[name] ?? null) : null, ...(date >= DP_NEW_FROM ? { usedDmg: saved ? (saved.used?.[name] ?? null) : null } : {}), ...(date >= RET_FROM ? { backTown: mockBack(date, name).backTown, backHome: mockBack(date, name).backHome, backWaka: mockBack(date, name).backWaka } : {}) }));
   const bananas = DISPATCH_BANANAS.map((name) => ({ name, setUp: true, counted: saved ? (saved.bananas[name] ?? null) : null }));
   const counted = !!(saved && saved.counted);
   const out = {
-    ok: true, date, layoutOk: true, usedOk: date >= DP_NEW_FROM, backOk: date >= RET_FROM, problems: [], writable: !windowNote, windowNote, products, bananas, bananaNote: '',
+    ok: true, date, layoutOk: true, usedOk: date >= DP_NEW_FROM, backOk: date >= RET_FROM, backWakaOk: date >= RET_FROM, backAll: { town: !!mockDb.retAll?.[`${date}|Town`], home: !!mockDb.retAll?.[`${date}|Home`], waka: !!mockDb.retAll?.[`${date}|Bypass/Wakawaka`] }, problems: [], writable: !windowNote, windowNote, products, bananas, bananaNote: '',
     counted, complete: counted && products.every((p) => p.counted != null), name: saved ? saved.name : '', admins: ['Masa', 'Masateru', 'Pascal'],
     warnings: counted ? [] : [`Night production ${dmy(addDays(date, -1))} check: make sure night & day production are entered before final gap check.`], readMs: 110
   };
@@ -463,7 +477,7 @@ function mockResultRow(date, name, saved) {
   const c = saved.counts[name] ?? 0;
   if (date < DP_NEW_FROM) return { name, expected: saved.expected[name] ?? 0, counted: c, gap: c - (saved.expected[name] ?? 0) };
   const used = saved.used?.[name] ?? 0, home = MOCK_HOME[name] ?? 0, bk = date >= RET_FROM ? mockBack(date, name) : { back: 0, backTown: 0, backHome: 0 }, exp = (MOCK_BASE[name] ?? c) - used + bk.back, gap = c + home + bk.back - exp;
-  return { name, expected: exp, counted: c, home: true, homeRet: home, back: bk.back, backTown: bk.backTown, backHome: bk.backHome, usedDmg: saved.used?.[name] ?? null, gap, ok: Math.abs(gap) < 10 };
+  return { name, expected: exp, counted: c, home: true, homeRet: home, back: bk.back, backTown: bk.backTown, backHome: bk.backHome, backWaka: bk.backWaka || 0, usedDmg: saved.used?.[name] ?? null, gap, ok: Math.abs(gap) < 10 };
 }
 
 function mockSaveDispatchCount(data) {
