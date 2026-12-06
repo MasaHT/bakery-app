@@ -530,7 +530,33 @@ async function mockReadReport(date, kind) {
   r.cached = false;
   r.generatedAt = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Blantyre', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date()).replace(',', '') + ' Malawi';
   r.practice = true;
+  // v52: example handovers so Practice can show the same view as Report (not real bakery data).
+  if (kind === 'full') {
+    const ho = practiceHandovers(date);
+    r.handovers = ho;
+    if (!r.sources) r.sources = {};
+    r.sources.handovers = { ok: true, rows: ho.count };
+  }
   return r;
+}
+
+function practiceHandovers(date) {
+  const item = (name, qty) => ({ name, qty });
+  const row = (shop, time, frm, to, items, cash, note, who, saved) => ({
+    shop, time, from: frm, to, items, pieces: items.reduce((s, it) => s + (it.qty || 0), 0),
+    cash, note: note || '', enteredBy: who, savedAt: saved, id: 'practice-' + shop + '-' + time
+  });
+  const town = [
+    row('Town', '09:15', 'Gift', 'Pascal', [item('Baguma', 20), item('Mandazi', 10)], 15000, '', 'Pascal', date + ' 09:18'),
+    row('Town', '14:40', 'Mary', 'Gift', [item('Obama', 8)], 0, 'leftover from morning', 'Pascal', date + ' 14:42')
+  ];
+  const home = [
+    row('Home', '11:00', 'Mama', 'Pascal', [item('Mandazi', 15)], 8000, '', 'Pascal', date + ' 11:05')
+  ];
+  const waka = [
+    row('Bypass/Wakawaka', '16:20', 'John', 'Gift', [item('Pop', 12), item('Coil', 6)], 5000, '', 'Gift', date + ' 16:22')
+  ];
+  return { count: 4, shops: ['Town', 'Home', 'Bypass/Wakawaka'], byShop: { Town: town, Home: home, 'Bypass/Wakawaka': waka } };
 }
 
 // ---- Practice save-once ledger (same idea as Apps Script v47): one saveId is applied once ----
@@ -559,6 +585,7 @@ export function practiceOtherPhone(kind, date, values) {
 export function practiceSheet() { return mockDb; }
 
 export async function runMock(action, payload, pin, saveId) {
+  try { if (typeof window !== 'undefined') { window.__mockCalls = window.__mockCalls || []; window.__mockCalls.push(action); } } catch (e) {}
   await sleep(480);
   // Practice mode: any 6-digit PIN is accepted, except 000000 (to try the wrong-PIN screen).
   if (!/^\d{6}$/.test(String(pin || '')) || String(pin) === '000000') {

@@ -11,7 +11,7 @@ import {
   HANDOVER_DEFAULTS,
   HANDOVER_LABELS
 } from '../config.js';
-import { callApi, malawiToday, dmy, dmyText, getLastRead, saveLastRead, looksOffline } from '../api.js';
+import { callApi, malawiToday, dmy, dmyText, getLastRead, saveLastRead, looksOffline, REPORT_STALE_KEY } from '../api.js';
 import { queueSave, onOutboxChange, allItems, TEXT } from '../outbox.js';
 import { esc, kw, setupDateControl, renderDayWarnings, getWho, notifySaved } from '../app.js';
 
@@ -155,6 +155,8 @@ export async function mount(panel) {
         <h2 id="ws-ho-h">Handovers</h2>
         <div id="ws-ho-blocks"></div>
         <button type="button" id="ws-ho-add-btn" class="ho-add">+ Add handover</button>
+        <button type="button" id="ws-ho-view-btn" class="ho-view" aria-expanded="false" aria-controls="ws-ho-view">View handovers</button>
+        <div id="ws-ho-view" hidden></div>
         <p class="note" style="margin-bottom:0">Who handed bread or cash over to whom.</p>
       </section>
 
@@ -760,13 +762,54 @@ export async function mount(panel) {
     return out;
   }
 
+  // v52: View handovers (same card as Report, this shop and date). Loads only when tapped.
+  let hoViewSeq = 0, hoViewOpen = false, hoViewCache = null;
+  function hoReportStale() { try { return localStorage.getItem(REPORT_STALE_KEY) === '1'; } catch (e) { return false; } }
+  function collapseHoView() {
+    hoViewSeq++;
+    hoViewOpen = false;
+    const box = el('ho-view'), btn = el('ho-view-btn');
+    if (box) { box.hidden = true; box.innerHTML = ''; }
+    if (btn) { btn.textContent = 'View handovers'; btn.setAttribute('aria-expanded', 'false'); }
+  }
+  async function toggleHoView() {
+    if (hoViewOpen) { collapseHoView(); return; }
+    const date = el('date').value, shop = el('shop').value;
+    const my = ++hoViewSeq;
+    const box = el('ho-view'), btn = el('ho-view-btn');
+    hoViewOpen = true;
+    box.hidden = false;
+    btn.textContent = 'Hide handovers';
+    btn.setAttribute('aria-expanded', 'true');
+    box.innerHTML = '<p class="note">Loading…</p>';
+    try {
+      const stale = hoReportStale();
+      let r = (!stale && hoViewCache && hoViewCache.date === date) ? hoViewCache.data : null;
+      const [mod, data] = await Promise.all([
+        import('./report-full.js'),
+        r ? Promise.resolve(null) : callApi('readReportFull', { date, force: stale })
+      ]);
+      if (my !== hoViewSeq) return;
+      if (!r) {
+        if (!data || data.ok === false) throw new Error((data && data.error) || 'not loaded');
+        hoViewCache = { date, data };
+        r = data;
+      }
+      mod.renderHandoversForShop(box, r, shop);
+    } catch (err) {
+      if (my !== hoViewSeq) return;
+      box.innerHTML = '<p class="note">Handovers could not load. They need internet. Tap Hide handovers, then try again.</p>';
+    }
+  }
+
   // Events
   el('refresh').addEventListener('click', checkDateRecorded);
   el('ret-card').querySelectorAll('.ret-opt').forEach((b) => b.addEventListener('click', () => setRetChoice(b.getAttribute('data-ret'), true)));
-  el('date').addEventListener('change', () => { resetRet(); checkDateRecorded(); });
+  el('date').addEventListener('change', () => { resetRet(); collapseHoView(); checkDateRecorded(); });
   el('shop').addEventListener('change', () => {
     try { localStorage.setItem('bakery.shop', el('shop').value); } catch (e) {}
     resetRet();
+    collapseHoView();
     applyShopState();
     checkDateRecorded();
   });
@@ -785,6 +828,7 @@ export async function mount(panel) {
     const b = addHandoverBlock();
     b.querySelector('.ho-time')?.focus();
   });
+  el('ho-view-btn').addEventListener('click', () => { toggleHoView(); });
   el('sj-pm-btn').addEventListener('click', () => {
     sjShowPm();
     panel.querySelector('#ws-delivery2-rows input')?.focus();

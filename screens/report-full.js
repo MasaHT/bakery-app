@@ -317,3 +317,20 @@ export function renderFull(container, r) {
     b.textContent = on ? 'Hide explanations' : 'Explain the numbers';
   });
 }
+
+// v52: same handover card as the full report, optionally limited to one shop (Wholesale).
+function rpNormShop_(s) { return String(s || '').replace(/^Bypass\//i, '').trim().toLowerCase(); }
+export function filterHandoversForShop(HO, shop) {
+  if (!HO) return { count: 0, shops: [], byShop: {} };
+  if (!shop) return { count: HO.count || 0, shops: HO.shops || [], byShop: HO.byShop || {} };
+  var shops = (HO.shops || []).filter(function (s) { return rpNormShop_(s) === rpNormShop_(shop); });
+  var byShop = {}, count = 0;
+  shops.forEach(function (s) { byShop[s] = HO.byShop && HO.byShop[s] ? HO.byShop[s] : []; count += byShop[s].length; });
+  return { count: count, shops: shops, byShop: byShop };
+}
+export function renderHandoversForShop(container, r, shop) {
+  if (!cssDone) { var st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st); cssDone = true; }
+  container.classList.add('rpf');
+  var src = (r && r.sources) || {};
+  container.innerHTML = rpHandoversHtml(filterHandoversForShop(r && r.handovers, shop), r && r.date, src.handovers);
+}

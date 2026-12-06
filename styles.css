@@ -440,7 +440,7 @@ button.save:disabled, .btn-primary:disabled { opacity: 0.55; cursor: wait; }
 .link-btn:disabled { opacity: 0.45; cursor: default; text-decoration: none; }
 
 /* Handovers */
-.ho-add {
+.ho-add, .ho-view {
   width: 100%;
   min-height: 44px;
   border-radius: 8px;
@@ -452,6 +452,14 @@ button.save:disabled, .btn-primary:disabled { opacity: 0.55; cursor: wait; }
   cursor: pointer;
   margin-bottom: 6px;
 }
+.ho-view {
+  border-style: solid;
+  background: var(--surface);
+  font-weight: 600;
+}
+#ws-ho-view { margin: 4px 0 8px; }
+#ws-ho-view .rp-card { margin: 0; }
+#ws-ho-view .rp-card h3 { font-size: 1rem; }
 .ho-block {
   border: 1px solid var(--border);
   border-radius: 10px;
