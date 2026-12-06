@@ -58,6 +58,7 @@ export const DEFAULT_PRODUCTS = [
 
 // v50: the 10 products that can be sent back to the dispatch room (same rows as the dispatch count), in the order of the shop screens.
 export const RETURN_PRODUCTS = ['Baguma', 'Obama', 'Ntuwisa', 'Triangle', 'Sultan', 'Pop', 'Bin Laden', 'Puff', 'Mandazi', 'Coil'];
+export const SENT_BACK_FROM = '2026-12-01'; // Town, Home and Wakawaka; not St. John's
 
 export const TOWN_EXTRAS = ['Drinks', 'Milk', 'Coil'];
 

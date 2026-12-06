@@ -9,7 +9,8 @@ import {
   ST_JOHN_PRODUCTS,
   HANDOVER_PRODUCTS,
   HANDOVER_DEFAULTS,
-  HANDOVER_LABELS
+  HANDOVER_LABELS,
+  SENT_BACK_FROM
 } from '../config.js';
 import { callApi, malawiToday, dmy, dmyText, getLastRead, saveLastRead, looksOffline, REPORT_STALE_KEY } from '../api.js';
 import { queueSave, onOutboxChange, allItems, TEXT } from '../outbox.js';
@@ -188,11 +189,13 @@ export async function mount(panel) {
   const retOnShop = () => ['Town', 'Home', 'Bypass/Wakawaka'].includes(el('shop').value);
   // v51: "Sent back to dispatch: None / All / Some". Defaults when nothing is saved or tapped: Home All, Town and Wakawaka None.
   // Skipping the choice is normal: the default applies and nothing is flagged.
+  // v53: the card shows at once from shop + date (December on). The sheet value is applied later only if the choice was not tapped.
   let retSaved = '';   // what the sheet already holds for this shop/day: 'all' | 'some' | 'none' | '' (blank = default)
   let retChoice = 'none'; // what the buttons show now
   let retTouched = false;
   const retDefault = () => (el('shop').value === 'Home' ? 'all' : 'none');
   const retEff = () => retSaved || retDefault();
+  const retEligible = () => retOnShop() && !!el('date').value && el('date').value >= SENT_BACK_FROM;
 
   setupDateControl(el('date'), el('date-chips'));
 
@@ -341,11 +344,26 @@ export async function mount(panel) {
     retHint();
   }
 
+  function revealRetCard() {
+    const show = retEligible();
+    el('ret-card').hidden = !show;
+    el('ret-card').querySelectorAll('.ret-opt').forEach((b) => { b.disabled = !show; });
+    return show;
+  }
+
   // Typed numbers belong to one shop and one day: clear and reset to the default when either changes.
+  // v53: show the card at once with the outlet default; do not wait for the sheet.
   function resetRet() {
     el('ret-rows').querySelectorAll('input').forEach((i) => { i.value = ''; });
     retOk = false; retSaved = ''; retTouched = false;
-    el('ret-card').hidden = true;
+    el('ret-summary').textContent = '';
+    el('ret-summary').hidden = true;
+    el('ret-rows').querySelectorAll('.row').forEach((row) => {
+      row.classList.remove('recorded');
+      const tag = row.querySelector('.already-tag');
+      if (tag) tag.textContent = '';
+    });
+    revealRetCard();
     setRetChoice(retDefault(), false);
   }
 
@@ -356,12 +374,10 @@ export async function mount(panel) {
   }
 
   function syncRetCard(res) {
-    const show = retOnShop() && !!res && res.returnedOk === true;
-    retOk = show;
-    el('ret-card').hidden = !show;
-    el('ret-card').querySelectorAll('.ret-opt').forEach((b) => { b.disabled = !show; }); // applyShopState disables controls inside hidden sections
-    const map = show ? (res.returned || {}) : {};
-    retSaved = show && ['all', 'some', 'none'].includes(res.sentBack) ? res.sentBack : '';
+    const show = revealRetCard();
+    retOk = show && !!res && res.returnedOk === true;
+    const map = retOk ? (res.returned || {}) : {};
+    retSaved = retOk && ['all', 'some', 'none'].includes(res.sentBack) ? res.sentBack : '';
     const txt = retSummaryText(map);
     el('ret-summary').textContent = txt;
     el('ret-summary').hidden = !txt;
@@ -371,6 +387,7 @@ export async function mount(panel) {
       const tag = row.querySelector('.already-tag');
       if (tag) tag.textContent = info ? `already entered: ${qtyText(info)}` : '';
     });
+    // Sheet value only wins if the person has not already tapped a choice.
     if (!retTouched) setRetChoice(retEff(), false); else setRetChoice(retChoice, false);
   }
 
@@ -874,7 +891,7 @@ export async function mount(panel) {
     // v51: what goes to dispatch. None: nothing. Some: only the typed list. All (Town, Wakawaka): every Stock left number becomes Sent back and
     // Stock left is sent as 0 (Home's Stock left already reaches the room as "Home returns", so Home's All sends nothing extra).
     let returned = [], sentBack;
-    if (retOk && retOnShop()) {
+    if (retEligible()) {
       const eff = retEff(), isHome = el('shop').value === 'Home';
       if (retChoice === 'some') returned = collect('ret', true);
       if (retChoice === 'all' && !isHome) {
@@ -886,7 +903,8 @@ export async function mount(panel) {
           stock.push({ name: n, qty: 0, sold_out: true });
         });
       }
-      if (retChoice !== eff || (retChoice === 'all' && !isHome && returned.length)) sentBack = retChoice;
+      // retTouched: send the tap even if the sheet has not arrived yet (retEff would still be the default).
+      if (retTouched || retChoice !== eff || (retChoice === 'all' && !isHome && returned.length)) sentBack = retChoice;
     }
     const cashVal = el('cash').value !== '' ? Number(el('cash').value) : 0;
     const hasCash = cashVal > 0;
@@ -1006,7 +1024,7 @@ export async function mount(panel) {
 
   renderInitialRows();
   renderRetRows();
-  setRetChoice(retDefault(), false);
+  resetRet(); // v53: card + default visible before the sheet read
   applyShopState();
   await checkDateRecorded();
 }

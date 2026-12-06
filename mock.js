@@ -16,7 +16,8 @@ import {
   DISPATCH_MIN_DATE,
   DISPATCH_MAX_DATE,
   DISPATCH_BACK_DAYS,
-  DISPATCH_ADMINS
+  DISPATCH_ADMINS,
+  SENT_BACK_FROM
 } from './config.js';
 import { malawiToday, malawiNowLabel, dmy, addDays, daySerial, dowOf } from './api.js';
 
@@ -447,7 +448,7 @@ function mockSaveProduction(data) {
 // "what the room should hold" figures (the real numbers come from the sheet; these are only for practice).
 const DP_NEW_FROM = '2026-12-01';
 const MOCK_HOME = { Mandazi: 35, Obama: 70 };
-const RET_FROM = '2026-12-01';
+const RET_FROM = SENT_BACK_FROM;
 const RET_SHOPS = ['Town', 'Home', 'Bypass/Wakawaka']; // v51: + Wakawaka
 const RET_APP = ['Puff', 'Mandazi', 'Obama', 'Triangle', 'Sultan', 'Pop', 'Ntuwisa', 'Baguma', 'Bin Laden', 'Coil'];
 const RET_NAME = { Chintuwisa: 'Ntuwisa' }; // dispatch name -> shop screen name
@@ -586,7 +587,9 @@ export function practiceSheet() { return mockDb; }
 
 export async function runMock(action, payload, pin, saveId) {
   try { if (typeof window !== 'undefined') { window.__mockCalls = window.__mockCalls || []; window.__mockCalls.push(action); } } catch (e) {}
-  await sleep(480);
+  let extra = 0;
+  try { extra = Number(localStorage.getItem('bakery.practice.slowRead') || 0) || 0; } catch (e) {}
+  await sleep(480 + (action === 'dateHasEntries' && extra > 0 ? extra : 0));
   // Practice mode: any 6-digit PIN is accepted, except 000000 (to try the wrong-PIN screen).
   if (!/^\d{6}$/.test(String(pin || '')) || String(pin) === '000000') {
     return { ok: false, error: 'wrong_pin' };
