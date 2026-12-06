@@ -146,8 +146,8 @@ function mockDateHasEntries(date, shop) {
   if (!oldScriptRet && RET_SHOPS.includes(shop)) { // v51: + Wakawaka, + the tick
     out.returnedOk = date >= RET_FROM;
     out.returned = out.returnedOk ? { ...(mockDb.returns[key] || {}) } : {};
-    out.returnedAll = out.returnedOk && !!(mockDb.retAll && mockDb.retAll[key]);
-    if (Object.keys(out.returned).length || out.returnedAll) out.hasEntries = true;
+    out.sentBack = out.returnedOk ? ((mockDb.retChoice && mockDb.retChoice[key]) || '') : ''; // 'all' | 'some' | 'none' | '' (blank = default)
+    if (Object.keys(out.returned).length || out.sentBack === 'all' || out.sentBack === 'some') out.hasEntries = true;
   }
   // v48: same as the sheet script. Test hook 'bakery.practice.oldscript' = leave `cash` out, like the v47 script does.
   let oldScript = false;
@@ -231,17 +231,23 @@ function mockSaveEntryWithHandovers(data) {
     }
 
     const notes = [];
-    const allIn = data.returnedAll === true ? true : (data.returnedAll === false ? false : null); // v51
-    if (allIn !== null && RET_SHOPS.includes(shop) && data.date >= RET_FROM) {
-      mockDb.retAll = mockDb.retAll || {};
-      const was = !!mockDb.retAll[key];
-      const left = allIn ? Object.keys(rec.stock).filter((n) => RET_APP.includes(n) && Number(rec.stock[n].qty) > 0) : [];
-      if (left.length) { notes.push('All Stock left sent back not ticked: Stock left is not 0 in the sheet for ' + left.join(', ') + '. Use Replace this day.'); skipped.push({ field: 'retAll' }); }
-      else if (allIn !== was) {
-        if (!allIn && !replace) { notes.push('To untick All Stock left sent back, use Replace this day.'); skipped.push({ field: 'retAll' }); }
-        else { mockDb.retAll[key] = allIn; written.push({ field: 'retAll' }); rows++; }
+    // v51: Sent back to dispatch None / All / Some. Same rules as the sheet script: All refused while Stock left is still in the sheet;
+    // a saved choice changes only with Replace this day; leaving All removes the quantities All had moved.
+    const choiceIn = ['all', 'some', 'none'].includes(data.sentBack) ? data.sentBack : null;
+    let retRefused = false;
+    if (choiceIn !== null && RET_SHOPS.includes(shop) && data.date >= RET_FROM) {
+      mockDb.retChoice = mockDb.retChoice || {};
+      const cur = mockDb.retChoice[key] || '', eff = cur || (shop === 'Home' ? 'all' : 'none');
+      const left = choiceIn === 'all' && shop !== 'Home' ? Object.keys(rec.stock).filter((n) => RET_APP.includes(n) && Number(rec.stock[n].qty) > 0) : [];
+      if (left.length) { notes.push('All not saved: Stock left is already in the sheet for ' + left.join(', ') + '. Use Replace this day.'); skipped.push({ field: 'sentBack' }); retRefused = true; }
+      else if (cur && choiceIn !== eff && !replace) { notes.push('To change Sent back to dispatch, use Replace this day.'); skipped.push({ field: 'sentBack' }); retRefused = true; }
+      else {
+        if (replace && cur === 'all') mockDb.returns[key] = {};
+        if (choiceIn !== eff) { mockDb.retChoice[key] = choiceIn; written.push({ field: 'sentBack' }); rows++; }
       }
     }
+    if (retRefused) retIn.length = 0;
+    else if (choiceIn === 'none') retIn.length = 0;
     if (retIn.length) {
       if (!RET_SHOPS.includes(shop) || data.date < RET_FROM) notes.push('Sent back is only for Town, Home and Wakawaka from December. Not written.');
       else retIn.forEach((it) => {
@@ -465,7 +471,7 @@ function mockReadDispatch(date) {
   const bananas = DISPATCH_BANANAS.map((name) => ({ name, setUp: true, counted: saved ? (saved.bananas[name] ?? null) : null }));
   const counted = !!(saved && saved.counted);
   const out = {
-    ok: true, date, layoutOk: true, usedOk: date >= DP_NEW_FROM, backOk: date >= RET_FROM, backWakaOk: date >= RET_FROM, backAll: { town: !!mockDb.retAll?.[`${date}|Town`], home: !!mockDb.retAll?.[`${date}|Home`], waka: !!mockDb.retAll?.[`${date}|Bypass/Wakawaka`] }, problems: [], writable: !windowNote, windowNote, products, bananas, bananaNote: '',
+    ok: true, date, layoutOk: true, usedOk: date >= DP_NEW_FROM, backOk: date >= RET_FROM, backWakaOk: date >= RET_FROM, backAll: { town: mockDb.retChoice?.[`${date}|Town`] === 'all', home: mockDb.retChoice?.[`${date}|Home`] === 'all', waka: mockDb.retChoice?.[`${date}|Bypass/Wakawaka`] === 'all' }, problems: [], writable: !windowNote, windowNote, products, bananas, bananaNote: '',
     counted, complete: counted && products.every((p) => p.counted != null), name: saved ? saved.name : '', admins: ['Masa', 'Masateru', 'Pascal'],
     warnings: counted ? [] : [`Night production ${dmy(addDays(date, -1))} check: make sure night & day production are entered before final gap check.`], readMs: 110
   };
