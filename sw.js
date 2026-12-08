@@ -1,6 +1,6 @@
 // Offline app-shell service worker for Jumlop Bakery Daily Entry.
 // Caches UI shell & lazy screen modules; never caches live API saves/reads.
-const CACHE_NAME = 'jumlop-bakery-shell-v19'; // v19: Sent back card shows at once (default, then sheet if not tapped); v18: View handovers on Wholesale (ships after v51); v17: Sent back tick + Wakawaka; v16: Sent back to the dispatch room (Wholesale card + Dispatch read-only); v15: shorter Replace this day hint; v49.1: iPhone Dispatch rows; v49: Used/Dmg + gap; v48: safe caching, Today chip, cash mark
+const CACHE_NAME = 'jumlop-bakery-shell-v20'; // v20: afternoon delivery on demand for Town, Home and Wakawaka; v19: Sent back card shows at once (default, then sheet if not tapped); v18: View handovers on Wholesale (ships after v51); v17: Sent back tick + Wakawaka; v16: Sent back to the dispatch room (Wholesale card + Dispatch read-only); v15: shorter Replace this day hint; v49.1: iPhone Dispatch rows; v49: Used/Dmg + gap; v48: safe caching, Today chip, cash mark
 
 // v48 SAFE_CACHE: only a good answer from our own site is ever kept, and when nothing is available we answer with a
 // plain "offline" response instead of nothing. To switch this off quickly: set SAFE_CACHE = false AND bump CACHE_NAME

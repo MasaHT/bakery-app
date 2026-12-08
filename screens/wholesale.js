@@ -103,10 +103,10 @@ export async function mount(panel) {
         </div>
       </section>
 
-      <section class="card" aria-labelledby="ws-afternoon-h">
+      <button type="button" id="ws-afternoon-btn" class="sj-pm-btn aft-btn" aria-controls="ws-afternoon-card">+ Add afternoon delivery</button>
+      <section class="card" id="ws-afternoon-card" aria-labelledby="ws-afternoon-h" hidden>
         <h2 id="ws-afternoon-h">Afternoon delivery</h2>
         <p id="ws-afternoon-already" class="already-line" role="status"></p>
-        <p class="note">Same shop as morning. Enter 0 if none.</p>
         <div id="ws-afternoon-rows"></div>
         <div class="add-product" data-add="afternoon">
           <label class="sr-only" for="ws-afternoon-add">Add product to afternoon</label>
@@ -203,6 +203,12 @@ export async function mount(panel) {
   const isTown = () => el('shop').value === 'Town';
   const isTownExtra = (name) => TOWN_EXTRAS.includes(name);
   const isSjKind = (kind) => kind === 'delivery' || kind === 'delivery2';
+  // v54: Town, Home and Wakawaka afternoon delivery is on demand, like St. John's: hidden behind "+ Add afternoon delivery".
+  // It opens on a tap, or by itself when the loaded day already has afternoon entries (or something is typed in it).
+  // afternoonKey = the shop|date the open section belongs to, so a date or shop change collapses it again.
+  let afternoonOpen = false;
+  let afternoonKey = '';
+  const dayKey = () => el('shop').value + '|' + el('date').value;
 
   function sectionProducts(kind) {
     const list = isSjKind(kind)
@@ -586,6 +592,25 @@ export async function mount(panel) {
     return bad;
   }
 
+  // v54: Town/Home/Wakawaka afternoon on demand
+  function afternoonTyped() {
+    return Array.from(panel.querySelectorAll('#ws-afternoon-rows input[type="number"]')).some((i) => i.value !== '');
+  }
+  function openAfternoon() {
+    afternoonOpen = true;
+    afternoonKey = dayKey();
+  }
+  function syncAfternoon() {
+    const sj = isSj();
+    const open = !sj && ((afternoonOpen && afternoonKey === dayKey()) || afternoonTyped());
+    const card = el('afternoon-card'), btn = el('afternoon-btn');
+    card.hidden = sj || !open;
+    btn.hidden = sj || open;
+    // The sheet read can open it without applyShopState, so set disabled here too (hidden = disabled, as elsewhere).
+    card.querySelectorAll('input, select, button').forEach((n) => { n.disabled = card.hidden; });
+    btn.disabled = btn.hidden;
+  }
+
   // St. John's
   function sjShowPm() {
     el('sj-pm').hidden = false;
@@ -645,9 +670,10 @@ export async function mount(panel) {
     el('morning-rows').hidden = sj;
     el('legacy-note').hidden = sj;
     panel.querySelector('[data-add="morning"]').hidden = sj;
-    ['afternoon-h', 'stock-h', 'cash-h', 'ho-h'].forEach((id) => {
+    ['stock-h', 'cash-h', 'ho-h'].forEach((id) => {
       el(id).closest('section').hidden = sj;
     });
+    syncAfternoon();
     el('stjohn-delivery').hidden = !sj;
     el('ho-add-btn').disabled = sj;
 
@@ -711,6 +737,8 @@ export async function mount(panel) {
     markSection('morning', res.morning, 'morning-already', 'Already entered (morning)');
     markSection('afternoon', res.afternoon, 'afternoon-already', 'Already entered (afternoon)');
     markSection('stock', res.stock, 'stock-already', 'Already entered (stock)');
+    if (res.afternoon && Object.keys(res.afternoon).length) openAfternoon(); // v54
+    syncAfternoon();
     renderAvailable();
   }
 
@@ -822,7 +850,7 @@ export async function mount(panel) {
   // Events
   el('refresh').addEventListener('click', checkDateRecorded);
   el('ret-card').querySelectorAll('.ret-opt').forEach((b) => b.addEventListener('click', () => setRetChoice(b.getAttribute('data-ret'), true)));
-  el('date').addEventListener('change', () => { resetRet(); collapseHoView(); checkDateRecorded(); });
+  el('date').addEventListener('change', () => { resetRet(); collapseHoView(); syncAfternoon(); checkDateRecorded(); }); // v54: collapse afternoon for the new day
   el('shop').addEventListener('change', () => {
     try { localStorage.setItem('bakery.shop', el('shop').value); } catch (e) {}
     resetRet();
@@ -846,6 +874,11 @@ export async function mount(panel) {
     b.querySelector('.ho-time')?.focus();
   });
   el('ho-view-btn').addEventListener('click', () => { toggleHoView(); });
+  el('afternoon-btn').addEventListener('click', () => {
+    openAfternoon();
+    applyShopState();
+    panel.querySelector('#ws-afternoon-rows input')?.focus();
+  });
   el('sj-pm-btn').addEventListener('click', () => {
     sjShowPm();
     panel.querySelector('#ws-delivery2-rows input')?.focus();
