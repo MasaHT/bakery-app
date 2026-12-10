@@ -47,6 +47,7 @@ export function pendingFor(screen, match) {
   return load().filter((x) => x.screen === screen && (SENDABLE.includes(x.state) || x.state === 'check') && (!match || match(x)));
 }
 export function dismiss(id) { store(load().filter((x) => x.id !== id)); }
+export function getItem(id) { return load().find((x) => x.id === id) || null; }
 export function dismissFinished() { store(load().filter((x) => x.state !== 'landed')); }
 
 function newId() {
@@ -80,7 +81,8 @@ export function queueSave(item) {
     attempts: 0,
     message: ''
   };
-  const list = load();
+  // save-fix: a fixed copy of a rejected save takes the old one's place (the old one is removed only now, so nothing is lost before this point).
+  const list = load().filter((x) => !(item.replaces && x.id === item.replaces && x.state === 'rejected'));
   list.push(it);
   store(list);
   setTimeout(() => { flushOutbox(); }, 0);
@@ -89,8 +91,8 @@ export function queueSave(item) {
 
 /** Resend a "not sure" save. Only offered when the sheet applies a saveId once. */
 export function retry(id) {
-  update(id, { state: 'waiting', message: '' });
-  flushOutbox();
+  update(id, { state: 'waiting', message: '', busyTries: 0 });
+  flushOutbox({ force: true });
 }
 
 // ---- What the sheet said, in plain words ----
@@ -139,6 +141,12 @@ function keptWholesale(res) {
   return (wh.skipped || []).map((s) => (s && (s.product || s.field)) ? `${s.product || s.field}${s.section ? ' (' + s.section + ')' : ''}` : String(s));
 }
 
+// ---- Sheet busy (save-fix) ----
+// These answers mean "nothing was written, try again", not "the sheet refused it".
+const BUSY_RE = /lock timeout|another process was holding the lock|save_in_progress|too many simultaneous|service invoked too many times|server error occurred|service timed out/i;
+const BUSY_MAX_TRIES = 8;
+export function isBusyAnswer(res) { return !!res && res.ok !== true && BUSY_RE.test(String(res.error || '')); }
+
 // ---- Sending ----
 let flushing = null;
 let backoffMs = 0;
@@ -174,7 +182,7 @@ async function runFlush(opts) {
         update(it.id, { state: 'sending', attempts: (it.attempts || 0) + 1 });
         let res;
         try {
-          res = await callApi(it.action, it.payload, { isWrite: true, saveId: it.id });
+          res = await callApi(it.action, it.payload, { isWrite: true, saveId: it.saveId || it.id });
         } catch (err) {
           if (err && err.notSent) { update(it.id, { state: 'waiting' }); scheduleBackoff(); break; }
           // The request may or may not have reached the sheet.
@@ -188,8 +196,25 @@ async function runFlush(opts) {
         }
         if (res && res.error === 'wrong_pin') { update(it.id, { state: 'waiting', message: 'Waiting for the Family PIN.' }); break; }
         if (res && res.retryLater) { update(it.id, { state: 'waiting' }); scheduleBackoff(); break; }
+        if (isBusyAnswer(res)) {
+          // The sheet was busy with another save. Try again by itself (15 s, 30 s, 1 min ... up to 5 min).
+          const tries = (it.busyTries || 0) + 1;
+          if (tries >= BUSY_MAX_TRIES) {
+            update(it.id, { state: 'check', busyTries: tries, message: 'The sheet stayed busy. Look at the sheet, then tap Send again if it is not there.' });
+            continue;
+          }
+          // A remembered "busy" answer for this save id would repeat forever, so it is sent under a new id (nothing was written).
+          const patch = { state: 'waiting', busyTries: tries, message: 'The sheet was busy. Trying again by itself.' };
+          if (res.saveOnce && res.duplicate) patch.saveId = newId();
+          update(it.id, patch);
+          scheduleBackoff();
+          break;
+        }
         if (res && res.checkSheet) { update(it.id, { state: 'check', message: dmyText(res.error || 'Check the sheet before saving again.') }); continue; }
-        if (res && !res.saveOnce) { try { localStorage.setItem(NO_SAVE_ONCE_KEY, '1'); } catch (e) {} }
+        // save-fix: only a successful reply without saveOnce proves an old sheet script. An error reply (e.g. "Lock timeout") says nothing about it,
+        // and a reply that does carry saveOnce clears a flag a past error set by mistake.
+        if (res && res.saveOnce) { try { localStorage.removeItem(NO_SAVE_ONCE_KEY); } catch (e) {} }
+        else if (res && res.ok === true) { try { localStorage.setItem(NO_SAVE_ONCE_KEY, '1'); } catch (e) {} }
         const sum = summarize(it, res);
         if (it.action === 'saveProduction' && sum.kept.length) {
           sum.keptNames = await productionKeptNames(it);

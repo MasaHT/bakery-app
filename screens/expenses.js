@@ -6,10 +6,14 @@ import {
   EXPENSE_EDIT_DAYS_BACK
 } from '../config.js';
 import { callApi, malawiToday, dmy, dmyText, daySerial } from '../api.js';
-import { queueSave, onOutboxChange, allItems, TEXT } from '../outbox.js';
+import { queueSave, onOutboxChange, allItems, getItem, TEXT } from '../outbox.js';
 import { esc, kw, setupDateControl, renderDayWarnings, getWho, onWhoChange, notifySaved } from '../app.js';
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 .,'&()\/-]*$/;
+
+let fixer = null;
+/** Called by the Saves bar ("Fix and resend") once this screen is open. */
+export function fixRejected(id) { return fixer ? fixer(id) : false; }
 
 export async function mount(panel) {
   const today = malawiToday();
@@ -64,6 +68,7 @@ export async function mount(panel) {
   const el = (id) => panel.querySelector('#exp-' + id);
   let editState = { data: null, reviewing: false, busy: false };
   let saving = false;
+  let replacing = ''; // save-fix: id of the rejected save that the rows on screen are a fixed copy of
 
   setupDateControl(el('date'), el('date-chips'));
 
@@ -120,7 +125,89 @@ export async function mount(panel) {
   function resetRows() {
     el('rows').innerHTML = '';
     for (let i = 0; i < 4; i++) addExpenseRow();
+    replacing = '';
   }
+
+  // save-fix: name what is missing in each started row, and mark those boxes, before anything is kept or sent.
+  const MISS_TEXT = { category: 'choose a category', amount: 'type an amount', shop: 'choose Paid from', use: 'choose Bakery, Family or Farm', name: 'type the expense name' };
+  function rowMissing(r) {
+    const m = [];
+    if (!r.category) m.push('category');
+    if (!(Number(r.amount) > 0)) m.push('amount');
+    if (!r.shop) m.push('shop');
+    if (!r.use) m.push('use');
+    if (r.category === 'Other' && !(r.name.length >= 2 && r.name.length <= 40 && NAME_RE.test(r.name))) m.push('name');
+    return m;
+  }
+  function clearMarks() {
+    el('rows').querySelectorAll('.row-bad').forEach((n) => n.classList.remove('row-bad'));
+    el('rows').querySelectorAll('.miss').forEach((n) => n.classList.remove('miss'));
+  }
+  function markMissing(fs, missing) {
+    fs.classList.add('row-bad');
+    missing.forEach((k) => fs.querySelector(`[data-expense="${k}"]`)?.closest('label')?.classList.add('miss'));
+  }
+  function readRows() {
+    return Array.from(el('rows').children).map((row) => ({
+      category: row.querySelector('[data-expense="category"]').value,
+      amount: row.querySelector('[data-expense="amount"]').value,
+      use: row.querySelector('[data-expense="use"]').value,
+      shop: row.querySelector('[data-expense="shop"]').value,
+      name: row.querySelector('[data-expense="category"]').value === 'Other'
+        ? row.querySelector('[data-expense="name"]').value.trim()
+        : ''
+    }));
+  }
+  const isStarted = (x) => !!(x.category || x.amount || x.use || x.shop || x.name);
+  /** Marks every started row that is not complete. Returns the sentence to show, or '' when all started rows are complete. */
+  function checkRows(expenses) {
+    clearMarks();
+    const parts = [];
+    let first = null;
+    expenses.forEach((x, i) => {
+      if (!isStarted(x)) return;
+      const miss = rowMissing(x);
+      if (!miss.length) return;
+      const fs = el('rows').children[i];
+      markMissing(fs, miss);
+      if (!first) first = fs.querySelector(`[data-expense="${miss[0]}"]`);
+      parts.push(`Expense ${i + 1}: ${miss.map((k) => MISS_TEXT[k]).join(', ')}.`);
+    });
+    if (first) { first.scrollIntoView({ block: 'center' }); try { first.focus({ preventScroll: true }); } catch (e) {} }
+    return parts.join(' ');
+  }
+  // A marked box clears as soon as it is filled.
+  el('rows').addEventListener('input', (e) => e.target.closest('label')?.classList.remove('miss'));
+  el('rows').addEventListener('change', (e) => {
+    e.target.closest('label')?.classList.remove('miss');
+    const fs = e.target.closest('fieldset');
+    if (fs && !fs.querySelector('.miss')) fs.classList.remove('row-bad');
+  });
+
+  /** "Fix and resend" on a rejected save: its rows come back into the form, the missing boxes are marked, saving replaces the old one. */
+  function fixItem(id) {
+    const it = getItem(id);
+    if (!it || it.screen !== 'expenses' || !Array.isArray(it.payload?.expenses)) return false;
+    if (editState.data) setEditMode(false);
+    el('rows').innerHTML = '';
+    const rows = it.payload.expenses;
+    for (let i = 0; i < Math.max(4, rows.length); i++) addExpenseRow();
+    Array.from(el('rows').children).forEach((fs, i) => {
+      const r = rows[i] || {};
+      const set = (k, v) => { const f = fs.querySelector(`[data-expense="${k}"]`); if (f) f.value = v == null ? '' : v; };
+      set('category', r.category); set('amount', r.amount); set('use', r.use); set('shop', r.shop); set('name', r.name);
+      fs.querySelector('[data-expense="category"]').dispatchEvent(new Event('change'));
+      set('name', r.name);
+    });
+    if (it.payload.date) { el('date').value = it.payload.date; el('date').dispatchEvent(new Event('change')); }
+    replacing = it.id;
+    const msg = checkRows(readRows());
+    const errEl = el('err');
+    errEl.textContent = msg ? `Fix the marked boxes, then tap Save. ${msg}` : 'Check the rows, then tap Save.';
+    errEl.classList.add('show');
+    return true;
+  }
+  fixer = fixItem;
 
   function editLockReason(date) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return 'Pick a date first.';
@@ -305,33 +392,34 @@ export async function mount(panel) {
     status.style.display = 'none';
     errEl.classList.remove('show');
 
-    const expenses = Array.from(el('rows').children).map((row) => ({
-      category: row.querySelector('[data-expense="category"]').value,
-      amount: row.querySelector('[data-expense="amount"]').value,
-      use: row.querySelector('[data-expense="use"]').value,
-      shop: row.querySelector('[data-expense="shop"]').value,
-      name: row.querySelector('[data-expense="category"]').value === 'Other'
-        ? row.querySelector('[data-expense="name"]').value.trim()
-        : ''
-    }));
+    const expenses = readRows();
 
-    const hasAny = expenses.some((x) => x.category || x.amount || x.use || x.shop || x.name);
+    const hasAny = expenses.some(isStarted);
     if (!hasAny) {
       errEl.textContent = 'Enter at least one expense row.';
+      errEl.classList.add('show');
+      return;
+    }
+    // save-fix: every started row must be complete. Nothing is kept or sent until it is, and the form keeps what was typed.
+    const rowMsg = checkRows(expenses);
+    if (rowMsg) {
+      errEl.textContent = `Not saved yet. ${rowMsg}`;
       errEl.classList.add('show');
       return;
     }
 
     // Kept on this phone first; sent to the sheet in the background (sent once, by its save id).
     const date = el('date').value;
+    const filled = expenses.filter(isStarted).length;
     queueSave({
       screen: 'expenses',
       action: 'saveExpense',
       payload: { action: 'expense', date, who: getWho() || 'entry-app', expenses },
-      label: `Expenses ${dmy(date)} (${expenses.length} row(s))`,
-      date
+      label: `Expenses ${dmy(date)} (${filled} row(s))`,
+      date,
+      replaces: replacing
     });
-    status.textContent = `${TEXT.waiting} (${expenses.length} row(s) for ${dmy(date)}).`;
+    status.textContent = `${TEXT.waiting} (${filled} row(s) for ${dmy(date)}).`;
     status.style.display = 'block';
     notifySaved('Saved on this phone');
     resetRows();

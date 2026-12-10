@@ -515,6 +515,9 @@ button.save:disabled, .btn-primary:disabled { opacity: 0.55; cursor: wait; }
   border-radius: 10px;
   background: var(--surface);
 }
+.expense-row.row-bad { border-color: var(--red); }
+.expense-row label.miss { color: var(--red); }
+.expense-row label.miss select, .expense-row label.miss input { border-color: var(--red); outline: 2px solid var(--red); }
 .expense-row legend { font-weight: 650; font-size: 0.9rem; padding: 0 4px; }
 .expense-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 .expense-category-field, .expense-use-field, .expense-name-field { grid-column: 1 / -1; }

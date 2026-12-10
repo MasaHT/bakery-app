@@ -486,12 +486,17 @@ function renderOutbox() {
         ${x.message ? `<span class="ob-msg">${esc(x.message)}</span>` : ''}
         ${x.state === 'landed' || x.state === 'rejected' || x.state === 'check' ? `<div class="ob-actions">
           ${x.state === 'check' && serverSaveOnce() ? `<button type="button" data-ob-retry="${esc(x.id)}">Send again</button>` : ''}
+          ${x.state === 'rejected' && x.screen === 'expenses' && Array.isArray(x.payload?.expenses) ? `<button type="button" data-ob-fix="${esc(x.id)}">Fix and resend</button>` : ''}
           <button type="button" data-ob-ok="${esc(x.id)}">OK</button></div>` : ''}
       </div>`).join('')}
     ${landed > 1 ? '<div class="ob-actions"><button type="button" data-ob-clear="1">Clear finished</button></div>' : ''}`;
   bar.hidden = false;
   bar.querySelectorAll('[data-ob-ok]').forEach((b) => b.addEventListener('click', () => dismiss(b.getAttribute('data-ob-ok'))));
   bar.querySelectorAll('[data-ob-retry]').forEach((b) => b.addEventListener('click', () => retry(b.getAttribute('data-ob-retry'))));
+  bar.querySelectorAll('[data-ob-fix]').forEach((b) => b.addEventListener('click', async () => {
+    await openTab('expenses');
+    loadedScreens.expenses?.fixRejected?.(b.getAttribute('data-ob-fix'));
+  }));
   bar.querySelectorAll('[data-ob-clear]').forEach((b) => b.addEventListener('click', () => dismissFinished()));
 }
 

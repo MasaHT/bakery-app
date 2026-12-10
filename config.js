@@ -13,7 +13,7 @@ const isMockOverride = (() => {
 
 export const DATA_MODE = (isMockOverride || !API_URL) ? 'mock' : 'live';
 export const TIMEOUT_READ_MS = 15000;
-export const TIMEOUT_WRITE_MS = 25000;
+export const TIMEOUT_WRITE_MS = 90000; // save-fix: was 25 s, shorter than the sheet's own 20 s lock wait + the save, so the phone gave up on saves that were still running
 export const READ_RETRIES = 2;
 
 // v47 offline saves. PRACTICE_COPY stays false on the live app.
