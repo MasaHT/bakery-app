@@ -118,7 +118,7 @@ function summarize(it, res) {
     case 'saveDispatchCount':
       return { state: 'landed', message: `${res.type === 'correction' ? 'Correction saved' : 'Count saved'} for ${dmy(res.date || it.date)} by ${res.name || it.meta.who || ''}.`, kept: [] };
     case 'saveExpense':
-      return { state: 'landed', message: `${res.rows} expense row(s) saved for ${dmy(it.date)}.`, kept: [] };
+      return { state: 'landed', message: `${res.rows} expense row(s) saved for ${dmy(it.date)}.` + ((res.incomplete || []).length ? ` ${(res.incomplete || []).length} need an Amount or Paid from.` : ''), kept: [] };
     case 'saveEntryWithHandovers':
     case 'saveStJohnEntry': {
       const kept = keptWholesale(res);

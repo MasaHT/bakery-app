@@ -312,28 +312,44 @@ function mockSaveStJohnEntry(data) {
 function mockSaveExpense(data) {
   const list = (data?.expenses || []).filter((r) => r && (r.category || r.amount || r.use || r.shop || r.name));
   if (!list.length) return { ok: false, error: 'Enter at least one expense' };
-  const errors = [];
-  list.forEach((r, i) => {
-    const f = [];
-    if (!EXPENSE_CATEGORIES.includes(r.category)) f.push('category');
-    if (!(Number(r.amount) > 0)) f.push('positive amount');
-    if (!EXPENSE_USES.includes(r.use)) f.push(EXPENSE_USES.join('/'));
-    if (!EXPENSE_SHOPS.includes(r.shop)) f.push('Paid from');
-    if (r.category === 'Other' && (!r.name || r.name.trim().length < 2)) f.push('expense name');
-    if (f.length) errors.push({ row: i + 1, fields: f });
-  });
-  if (errors.length) return { ok: false, error: 'Invalid expense rows: ' + errors.map((e) => `${e.row} (${e.fields.join(', ')})`).join('; ') };
+  // Practice copy of the sheet script. Default = v55 rules (Category/For optional; Amount/Paid from saved blank and flagged).
+  // Test switch: localStorage 'bakery.mock.oldExpenseRules' = '1' acts like the live v53 script (refuses a blank Category/For).
+  let oldRules = false; try { oldRules = localStorage.getItem('bakery.mock.oldExpenseRules') === '1'; } catch (e) {}
+  if (oldRules) {
+    const errors = [];
+    list.forEach((r, i) => {
+      const f = [];
+      if (!EXPENSE_CATEGORIES.includes(r.category)) f.push('category');
+      if (!(Number(r.amount) > 0)) f.push('positive amount');
+      if (!EXPENSE_USES.includes(r.use)) f.push(EXPENSE_USES.join('/'));
+      if (!EXPENSE_SHOPS.includes(r.shop)) f.push('Paid from');
+      if (r.category === 'Other' && (!r.name || r.name.trim().length < 2)) f.push('expense name');
+      if (f.length) errors.push({ row: i + 1, fields: f });
+    });
+    if (errors.length) return { ok: false, error: 'Invalid expense rows: ' + errors.map((e) => `${e.row} (${e.fields.join(', ')})`).join('; ') };
+  }
 
   const cur = mockDb.expenses[data.date] || (mockDb.expenses[data.date] = []);
-  const written = [];
-  list.forEach((r, idx) => {
+  const written = [], incomplete = [];
+  const all = (data?.expenses || []);
+  all.forEach((r, idx) => {
+    if (!r || !(r.category || r.amount || r.use || r.shop || r.name)) return;
+    const missing = [];
+    const amt = Number(r.amount) > 0 ? Number(r.amount) : null;
+    if (amt === null) missing.push('amount');
+    const shop = EXPENSE_SHOPS.includes(r.shop) ? r.shop : '';
+    if (!shop) missing.push('shop');
+    if (missing.length) incomplete.push({ row: idx + 1, missing });
+    if (!shop) return; // no Paid from: forum backup only
+    const cat = EXPENSE_CATEGORIES.includes(r.category) ? r.category : 'Other';
+    const nm = cat === 'Other' ? ((r.name || '').trim() || (EXPENSE_CATEGORIES.includes(r.category) ? '' : 'No category')) : '';
+    const use = EXPENSE_USES.includes(r.use) ? r.use : '';
     const rowNum = 18 + cur.length;
-    const label = `${r.use}: ${r.category === 'Other' ? r.name.trim() : r.category}`;
-    const amt = Number(r.amount);
-    cur.push({ shop: r.shop, row: rowNum, labelCell: `${r.shop[0]}${rowNum}`, amountCell: `${r.shop[0]}amt${rowNum}`, label, amount: amt, category: r.category, name: r.category === 'Other' ? r.name.trim() : '', use: r.use, tagged: true, editable: true, sig: JSON.stringify([label, amt, '', '']) });
-    written.push({ row: idx + 1, shop: r.shop, label, amount: amt });
+    const label = `${use ? use + ': ' : ''}${cat === 'Other' ? (nm || 'Other') : cat}`;
+    cur.push({ shop, row: rowNum, labelCell: `${shop[0]}${rowNum}`, amountCell: `${shop[0]}amt${rowNum}`, label, amount: amt, category: cat, name: nm, use, tagged: !!use, editable: true, sig: JSON.stringify([label, amt, '', '']) });
+    written.push({ row: idx + 1, shop, label, amount: amt });
   });
-  return { ok: true, rows: list.length, forum: { ok: true, rows: list.length }, wholesale: { ok: true, written, skipped: [], notes: [] } };
+  return { ok: true, rows: list.length, incomplete, noShopRows: incomplete.filter((w) => w.missing.includes('shop')).map((w) => w.row), forum: { ok: true, rows: list.length }, wholesale: { ok: true, written, skipped: [], notes: [] } };
 }
 
 function mockLoadExpensesForEdit(date) {
@@ -356,6 +372,7 @@ function mockSaveExpenseEdit(data) {
   const bad = [];
   rows.forEach((ch, i) => {
     if ((ch.op === 'update' || ch.op === 'add') && !(String(ch.amount ?? '').trim() !== '' && Number(ch.amount) > 0)) bad.push(`${i + 1} (positive amount)`);
+    else if ((ch.op === 'update' || ch.op === 'add') && !ch.shop) bad.push(`${i + 1} (Paid from)`);
   });
   if (bad.length) return { ok: false, error: 'Invalid expense rows: ' + bad.join('; ') };
   rows.forEach((ch) => {
@@ -363,13 +380,13 @@ function mockSaveExpenseEdit(data) {
       const idx = list.findIndex((r) => r.shop === ch.origShop && r.row === ch.origRow);
       if (idx >= 0) { written.push({ range: list[idx].labelCell }); list.splice(idx, 1); }
     } else if (ch.op === 'add') {
-      const rowNum = 18 + list.length, label = `${ch.use}: ${ch.category === 'Other' ? ch.name : ch.category}`, amt = Number(ch.amount), cell = `${ch.shop[0]}${rowNum}`;
+      const rowNum = 18 + list.length, label = `${ch.use ? ch.use + ': ' : ''}${ch.category === 'Other' ? (ch.name || 'Other') : (ch.category || 'No category')}`, amt = Number(ch.amount), cell = `${ch.shop[0]}${rowNum}`;
       list.push({ shop: ch.shop, row: rowNum, labelCell: cell, amountCell: cell, label, amount: amt, category: ch.category, name: ch.name || '', use: ch.use, tagged: true, editable: true, sig: JSON.stringify([label, amt, '', '']) });
       written.push({ range: cell });
     } else if (ch.op === 'update') {
       const idx = list.findIndex((r) => r.shop === ch.origShop && r.row === ch.origRow);
       if (idx >= 0) {
-        const label = `${ch.use}: ${ch.category === 'Other' ? ch.name : ch.category}`, amt = Number(ch.amount);
+        const label = `${ch.use ? ch.use + ': ' : ''}${ch.category === 'Other' ? (ch.name || 'Other') : (ch.category || 'No category')}`, amt = Number(ch.amount);
         list[idx] = { ...list[idx], shop: ch.shop, label, amount: amt, category: ch.category, name: ch.name || '', use: ch.use, tagged: true, sig: JSON.stringify([label, amt, '', '']) };
         written.push({ range: list[idx].labelCell });
       }

@@ -7,6 +7,7 @@ import {
 } from '../config.js';
 import { callApi, malawiToday, dmy, dmyText, daySerial } from '../api.js';
 import { queueSave, onOutboxChange, allItems, getItem, TEXT } from '../outbox.js';
+import { warnField, clearWarns } from '../warn.js';
 import { esc, kw, setupDateControl, renderDayWarnings, getWho, onWhoChange, notifySaved } from '../app.js';
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 .,'&()\/-]*$/;
@@ -35,11 +36,12 @@ export async function mount(panel) {
       <div id="exp-rows"></div>
       <button id="exp-add-btn" type="button" class="btn-add-row" aria-label="Add expense row">+ Add another expense</button>
 
-      <p class="note">Fill category, amount, which shop's cash paid it (<strong>Paid from</strong>), and who it was for (<strong>Bakery operations</strong>, <strong>Family</strong>, or <strong>Farm</strong>). Leave unused rows blank — existing entries are never replaced.</p>
+      <p class="note"><strong>Amount</strong> and <strong>Paid from</strong> must be filled. Category and For are optional. Leave unused rows blank.</p>
 
       <button class="save" id="exp-save-btn" type="submit">Save all expenses</button>
       <p id="exp-status" class="saved" role="status" aria-live="polite" style="display:none"></p>
       <p id="exp-err" class="form-hint" role="alert"></p>
+      <div id="exp-warn" class="warn-card" role="alert" hidden></div>
 
       <div class="exp-edit-entry" id="exp-edit-entry">
         <button type="button" class="link-btn" id="exp-edit-btn">Edit this day's expenses</button>
@@ -116,7 +118,6 @@ export async function mount(panel) {
     sel.addEventListener('change', () => {
       const other = sel.value === 'Other';
       nameField.hidden = !other;
-      nameInput.required = other;
       if (!other) nameInput.value = '';
     });
     box.appendChild(fs);
@@ -128,25 +129,23 @@ export async function mount(panel) {
     replacing = '';
   }
 
-  // save-fix: name what is missing in each started row, and mark those boxes, before anything is kept or sent.
-  const MISS_TEXT = { category: 'choose a category', amount: 'type an amount', shop: 'choose Paid from', use: 'choose Bakery, Family or Farm', name: 'type the expense name' };
+  // save-fix (Masa 10 Dec): Amount and Paid from are the only must-fill boxes. A row missing one is still saved; it is marked red with one line.
+  // Category and For are optional: no outline, no message.
+  const MISS_LABEL = { amount: 'Amount', shop: 'Paid from' };
+  const isStarted = (x) => !!(x.category || x.amount || x.use || x.shop || x.name);
   function rowMissing(r) {
     const m = [];
-    if (!r.category) m.push('category');
     if (!(Number(r.amount) > 0)) m.push('amount');
     if (!r.shop) m.push('shop');
-    if (!r.use) m.push('use');
-    if (r.category === 'Other' && !(r.name.length >= 2 && r.name.length <= 40 && NAME_RE.test(r.name))) m.push('name');
     return m;
   }
-  function clearMarks() {
-    el('rows').querySelectorAll('.row-bad').forEach((n) => n.classList.remove('row-bad'));
-    el('rows').querySelectorAll('.miss').forEach((n) => n.classList.remove('miss'));
+  /** [{ row, missing:['amount','shop'] }] for every started row that lacks Amount or Paid from. */
+  function missingList(expenses) {
+    const out = [];
+    expenses.forEach((x, i) => { if (!isStarted(x)) return; const m = rowMissing(x); if (m.length) out.push({ row: i + 1, missing: m }); });
+    return out;
   }
-  function markMissing(fs, missing) {
-    fs.classList.add('row-bad');
-    missing.forEach((k) => fs.querySelector(`[data-expense="${k}"]`)?.closest('label')?.classList.add('miss'));
-  }
+  const warnLines = (list) => list.flatMap((w) => w.missing.map((k) => `${MISS_LABEL[k]} missing on row ${w.row}`));
   function readRows() {
     return Array.from(el('rows').children).map((row) => ({
       category: row.querySelector('[data-expense="category"]').value,
@@ -158,33 +157,19 @@ export async function mount(panel) {
         : ''
     }));
   }
-  const isStarted = (x) => !!(x.category || x.amount || x.use || x.shop || x.name);
-  /** Marks every started row that is not complete. Returns the sentence to show, or '' when all started rows are complete. */
-  function checkRows(expenses) {
+  /** Red outline + one line right under the box. Clears by itself once the box is filled. */
+  function clearMarks() { clearWarns(el('rows')); }
+  function markRows(list) {
     clearMarks();
-    const parts = [];
     let first = null;
-    expenses.forEach((x, i) => {
-      if (!isStarted(x)) return;
-      const miss = rowMissing(x);
-      if (!miss.length) return;
-      const fs = el('rows').children[i];
-      markMissing(fs, miss);
-      if (!first) first = fs.querySelector(`[data-expense="${miss[0]}"]`);
-      parts.push(`Expense ${i + 1}: ${miss.map((k) => MISS_TEXT[k]).join(', ')}.`);
+    list.forEach((w) => {
+      const fs = el('rows').children[w.row - 1];
+      w.missing.forEach((k) => { const f = fs?.querySelector(`[data-expense="${k}"]`); if (f) { warnField(f, `${MISS_LABEL[k]} missing on row ${w.row}`); first = first || f; } });
     });
-    if (first) { first.scrollIntoView({ block: 'center' }); try { first.focus({ preventScroll: true }); } catch (e) {} }
-    return parts.join(' ');
+    return first;
   }
-  // A marked box clears as soon as it is filled.
-  el('rows').addEventListener('input', (e) => e.target.closest('label')?.classList.remove('miss'));
-  el('rows').addEventListener('change', (e) => {
-    e.target.closest('label')?.classList.remove('miss');
-    const fs = e.target.closest('fieldset');
-    if (fs && !fs.querySelector('.miss')) fs.classList.remove('row-bad');
-  });
 
-  /** "Fix and resend" on a rejected save: its rows come back into the form, the missing boxes are marked, saving replaces the old one. */
+  /** "Fix and resend" on a rejected save: its rows come back into the form, saving replaces the old one. */
   function fixItem(id) {
     const it = getItem(id);
     if (!it || it.screen !== 'expenses' || !Array.isArray(it.payload?.expenses)) return false;
@@ -201,9 +186,10 @@ export async function mount(panel) {
     });
     if (it.payload.date) { el('date').value = it.payload.date; el('date').dispatchEvent(new Event('change')); }
     replacing = it.id;
-    const msg = checkRows(readRows());
+    const first = markRows(missingList(readRows()));
+    if (first) { first.scrollIntoView({ block: 'center' }); try { first.focus({ preventScroll: true }); } catch (e) {} }
     const errEl = el('err');
-    errEl.textContent = msg ? `Fix the marked boxes, then tap Save. ${msg}` : 'Check the rows, then tap Save.';
+    errEl.textContent = 'Check the rows, then tap Save.';
     errEl.classList.add('show');
     return true;
   }
@@ -341,6 +327,11 @@ export async function mount(panel) {
       markEditRow(fs);
     });
     box.appendChild(fs);
+    if (r.loaded && r.amount == null) warnField(fs.querySelector('[data-edit="amount"]'), 'Amount missing');
+    if (r.fromRow) {
+      warnField(fs.querySelector('[data-edit="shop"]'), `Paid from missing on row ${r.fromRow}`);
+      if (r.warnAmount) warnField(fs.querySelector('[data-edit="amount"]'), `Amount missing on row ${r.fromRow}`);
+    }
   }
 
   function collectEditChanges() {
@@ -357,13 +348,8 @@ export async function mount(panel) {
       }
       const f = editFields(fs);
       const miss = [];
-      if (!f.category) miss.push('category');
-      if (!(Number(f.amount) > 0)) miss.push('amount');
-      if (!f.shop) miss.push('Paid from');
-      if (!f.use) miss.push('For (Bakery, Family or Farm)');
-      if (f.category === 'Other' && !(f.name.length >= 2 && f.name.length <= 40 && NAME_RE.test(f.name))) {
-        miss.push('expense name (2–40 chars)');
-      }
+      if (!(Number(f.amount) > 0)) { miss.push('amount'); warnField(fs.querySelector('[data-edit="amount"]'), 'Amount missing'); }
+      if (!f.shop) { miss.push('Paid from'); warnField(fs.querySelector('[data-edit="shop"]'), 'Paid from missing'); }
       if (miss.length) problems.push(`${where}: ${miss.join(', ')}`);
       const row = { op, category: f.category, amount: f.amount, shop: f.shop, use: f.use, name: f.name, _el: fs };
       if (r.loaded) { row.origShop = r.shop; row.origRow = r.row; row.sig = r.sig; }
@@ -383,8 +369,7 @@ export async function mount(panel) {
   el('entry').addEventListener('submit', async (e) => {
     e.preventDefault();
     if (saving) return;
-    const form = el('entry');
-    if (!form.reportValidity()) return;
+    if (!el('date').value) { el('err').textContent = 'Pick a date.'; el('err').classList.add('show'); return; }
 
     const status = el('status');
     const errEl = el('err');
@@ -400,30 +385,36 @@ export async function mount(panel) {
       errEl.classList.add('show');
       return;
     }
-    // save-fix: every started row must be complete. Nothing is kept or sent until it is, and the form keeps what was typed.
-    const rowMsg = checkRows(expenses);
-    if (rowMsg) {
-      errEl.textContent = `Not saved yet. ${rowMsg}`;
-      errEl.classList.add('show');
-      return;
-    }
-
-    // Kept on this phone first; sent to the sheet in the background (sent once, by its save id).
+    // Kept on this phone first; sent to the sheet in the background (sent once, by its save id). Never held back for a missing box.
     const date = el('date').value;
     const filled = expenses.filter(isStarted).length;
-    queueSave({
+    const miss = missingList(expenses);
+    const it = queueSave({
       screen: 'expenses',
       action: 'saveExpense',
       payload: { action: 'expense', date, who: getWho() || 'entry-app', expenses },
       label: `Expenses ${dmy(date)} (${filled} row(s))`,
       date,
+      meta: { miss },
       replaces: replacing
     });
+    showWarn(miss, it.id);
     status.textContent = `${TEXT.waiting} (${filled} row(s) for ${dmy(date)}).`;
     status.style.display = 'block';
     notifySaved('Saved on this phone');
     resetRows();
   });
+
+  // The red card under Save: one line per missing box. "Fix now" opens Edit this day's expenses once the save has reached the sheet.
+  function showWarn(miss, itemId) {
+    const card = el('warn');
+    card.dataset.item = itemId || '';
+    if (!miss.length) { card.hidden = true; card.innerHTML = ''; return; }
+    card.innerHTML = warnLines(miss).map((t) => `<p class="field-warn">${esc(t)}</p>`).join('') + '<button type="button" class="link-btn" id="exp-warn-fix" hidden>Fix now</button>';
+    card.hidden = false;
+    card.querySelector('#exp-warn-fix').addEventListener('click', () => fixNow(getItem(card.dataset.item)));
+    card.scrollIntoView({ block: 'nearest' });
+  }
 
   const seen = {};
   allItems().forEach((x) => { seen[x.id] = x.state; });
@@ -435,16 +426,20 @@ export async function mount(panel) {
       if (x.state === 'landed') {
         el('status').textContent = `${x.label}: ${TEXT.landed}. ${x.message}`;
         el('status').style.display = 'block';
+        const fixBtn = el('warn').dataset.item === x.id ? el('warn-fix') : null;
+        if (fixBtn) fixBtn.hidden = false;
       } else if (x.state === 'rejected' || x.state === 'check') {
-        el('err').textContent = `${x.label}: ${x.state === 'check' ? TEXT.check : TEXT.rejected}. ${x.message}`;
+        el('err').textContent = /Invalid expense rows/.test(x.message || '')
+          ? `${x.label}: ${TEXT.rejected}. Kept on this phone. Tap Fix and resend.`
+          : `${x.label}: ${x.state === 'check' ? TEXT.check : TEXT.rejected}. ${x.message}`;
         el('err').classList.add('show');
       }
     });
   });
 
-  el('edit-btn').addEventListener('click', async () => {
+  async function openEdit() {
     const date = el('date').value;
-    if (editLockReason(date)) { refreshEditEntry(); return; }
+    if (editLockReason(date)) { refreshEditEntry(); return false; }
     const errEl = el('err');
     errEl.classList.remove('show');
     el('edit-btn').disabled = true;
@@ -455,7 +450,7 @@ export async function mount(panel) {
       if (!data || !data.ok || !data.editable) {
         errEl.textContent = dmyText(data?.note || data?.error || 'Could not load expenses.');
         errEl.classList.add('show');
-        return;
+        return false;
       }
       editState = { data, reviewing: false, busy: false };
       el('edit-rows').innerHTML = '';
@@ -466,14 +461,31 @@ export async function mount(panel) {
       if (!el('edit-who').value) el('edit-who').value = getWho();
       el('edit-status').classList.remove('show');
       setEditMode(true);
+      return true;
     } catch (err) {
       errEl.textContent = err?.notSent ? 'Editing saved expenses needs internet. New expenses can still be saved on this phone.' : (err?.message || 'Could not load expenses — try again.');
       errEl.classList.add('show');
+      return false;
     } finally {
       el('edit-btn').textContent = "Edit this day's expenses";
       refreshEditEntry();
     }
-  });
+  }
+  el('edit-btn').addEventListener('click', openEdit);
+
+  /** "Fix now": open the day for editing; lines saved without an Amount are marked, and lines saved without Paid from come back as new lines to finish. */
+  async function fixNow(it) {
+    if (!it || !it.payload) return;
+    if (it.payload.date && el('date').value !== it.payload.date) { el('date').value = it.payload.date; el('date').dispatchEvent(new Event('change')); }
+    if (!(await openEdit())) return;
+    (it.meta?.miss || []).forEach((w) => {
+      if (!w.missing.includes('shop')) return;
+      const r = it.payload.expenses[w.row - 1] || {};
+      addEditRow({ loaded: false, category: r.category, amount: r.amount, use: r.use, name: r.name, shop: '', fromRow: w.row, warnAmount: w.missing.includes('amount') });
+    });
+    const first = panel.querySelector('#exp-edit-rows .fld-bad input, #exp-edit-rows .fld-bad select');
+    if (first) { first.scrollIntoView({ block: 'center' }); }
+  }
 
   el('edit-add').addEventListener('click', () => {
     addEditRow({ loaded: false });
@@ -497,7 +509,7 @@ export async function mount(panel) {
     if (!editState.reviewing) {
       const items = c.rows.map((x) => {
         if (x.op === 'remove') return `<li>Remove ${esc(x._el._row.label)} · ${kw(x._el._row.amount)}</li>`;
-        const lbl = `${x.use}: ${x.category === 'Other' ? x.name : x.category}`;
+        const lbl = `${x.use ? x.use + ': ' : ''}${x.category === 'Other' ? (x.name || 'Other') : (x.category || 'No category')}`;
         if (x.op === 'add') return `<li>Add to ${esc(x.shop)}: ${esc(lbl)} · ${kw(x.amount)}</li>`;
         return `<li>${esc(x._el._row.shop)}: ${esc(x._el._row.label)} → ${esc(lbl)} · ${kw(x.amount)}</li>`;
       }).join('');

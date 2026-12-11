@@ -22,6 +22,7 @@ const SHELL_ASSETS = [
   './api.js',
   './app.js',
   './outbox.js',
+  './warn.js',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png',
