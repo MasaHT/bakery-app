@@ -138,3 +138,13 @@ export const DISPATCH_BACK_DAYS = 3;
 export const DISPATCH_ADMINS = ['masa', 'masateru', 'pascal'];
 
 export const WHO_QUICK_NAMES = ['Mummy', 'Papa', 'Pascal', 'Lovemore', 'Masa', 'Godfrey'];
+
+// v22 closed shops (Masa 15 Dec 2026): a shop listed here is closed for now (Wakawaka closed, maybe for a while).
+// The Daily report then shows it as a grey "Closed" instead of red warnings, and leaves it out of Needs attention,
+// unless that day has real numbers for it (sales counted or cash typed), which are always shown.
+// The Apps Script has no settings the app reads, so the switch lives here.
+// To reopen Wakawaka: change this to [] (or remove 'Wakawaka'), bump the cache in sw.js, and deploy.
+// Staff can still enter for a closed shop; entry screens do not use this list.
+export const CLOSED_SHOPS = ['Wakawaka'];
+// First day the closed rule applies (YYYY-MM-DD). Earlier days keep showing as they were. '' = every day.
+export const CLOSED_SHOPS_FROM = '2026-12-15';

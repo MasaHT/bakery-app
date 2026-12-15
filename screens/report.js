@@ -4,8 +4,158 @@
 import { callApi, malawiToday, dmy, REPORT_HEAD_KEY, REPORT_STALE_KEY } from '../api.js';
 import { allItems, onOutboxChange } from '../outbox.js';
 import { esc, kw, setupDateControl } from '../app.js';
+import { CLOSED_SHOPS, CLOSED_SHOPS_FROM } from '../config.js';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/* ---- v22 closed shops -----------------------------------------------------
+ * A shop in CLOSED_SHOPS (config.js) is closed for now, from CLOSED_SHOPS_FROM on.
+ * On such a day, when the shop has no real numbers (sales not counted and no cash typed):
+ *   - no red "not counted" warning for it, grey "Closed" pill, sales and cash "—";
+ *   - its items leave Needs attention and the "N more" count.
+ * If the shop has real numbers that day, the row and its items stay as they are.
+ * The Apps Script works out the totals and already leaves an uncounted shop's sales out.
+ *-------------------------------------------------------------------------- */
+const shopKey = (n) => String(n || '').replace(/^Bypass\//i, '').replace(/\./g, '').trim().toLowerCase();
+const CLOSED_KEYS = (CLOSED_SHOPS || []).map(shopKey);
+
+function closedRuleOn(date) {
+  return CLOSED_KEYS.length > 0 && (!CLOSED_SHOPS_FROM || String(date || '') >= CLOSED_SHOPS_FROM);
+}
+// Real numbers = sales counted, or cash typed. Those are never hidden.
+function hasRealNumbers(s) {
+  if (!s || s.isCredit) return false;
+  return !!s.counted || s.cashKind === 'recorded' || s.cashKind === 'calculated';
+}
+// Closed-shop keys that are shown as Closed on this report day.
+function closedShown(S, date) {
+  if (!closedRuleOn(date) || !S) return [];
+  return (S.shops || []).filter((s) => CLOSED_KEYS.includes(shopKey(s.name)) && !hasRealNumbers(s)).map((s) => shopKey(s.name));
+}
+function textShopKey(text, keys) {
+  const t = String(text || '').toLowerCase();
+  return keys.find((k) => k && t.includes(k)) || '';
+}
+function anomalyIsClosed(a, keys, shownKeys) {
+  if (!a) return false;
+  const k = a.shop ? shopKey(a.shop) : textShopKey(a.text, keys);
+  if (!k || !keys.includes(k)) return false;
+  // "no expenses" only matters for a counted shop, so it is never a closed-shop blank.
+  return shownKeys.includes(k);
+}
+
+// Short report: returns a copy with the closed shops marked and their attention items removed.
+export function applyClosedShort(r, full) {
+  if (!r || !r.summary || !closedRuleOn(r.date)) return r;
+  const S = r.summary;
+  const shown = closedShown(S, r.date);
+  if (!shown.length) return r;
+  const out = Object.assign({}, r);
+  const S2 = Object.assign({}, S);
+  S2.shops = (S.shops || []).map((s) => (shown.includes(shopKey(s.name)) ? Object.assign({}, s, { closedShown: true }) : s));
+  S2.shopsNotCounted = (S.shopsNotCounted || []).filter((n) => !shown.includes(shopKey(n)));
+  S2.shopsCheckStock = (S.shopsCheckStock || []).filter((n) => !shown.includes(shopKey(n)));
+  S2.expensesHeldBack = (S.expensesHeldBack || []).filter((h) => !shown.includes(shopKey(h.shop)));
+  out.summary = S2;
+
+  if (full && full.ok !== false && Array.isArray(full.anomalies)) {
+    // Rebuild the short attention list the way the Apps Script does (rpPhoneSummary_), minus closed-shop items.
+    const A = full.weekAttention || null;
+    const dayAll = full.anomalies.slice();
+    const day = dayAll.filter((a) => !anomalyIsClosed(a, CLOSED_KEYS, shown));
+    let red = day.filter((a) => a.level === 'red');
+    red = red.filter((a) => a.kind === 'checkStock').concat(red.filter((a) => a.kind !== 'checkStock'));
+    const amber = day.filter((a) => a.level !== 'red');
+    let weekRemoved = 0;
+    const majors = [];
+    if (A && Array.isArray(A.groups)) {
+      A.groups.forEach((g) => (g.items || []).forEach((it) => {
+        const k = textShopKey(it.text, CLOSED_KEYS);
+        const drop = k && (it.date === r.date ? shown.includes(k) : closedRuleOn(it.date));
+        if (drop) { weekRemoved++; return; }
+        if (attnIsMajor(g.id, it.text)) majors.push({ group: g.id, date: it.date, text: it.text });
+      }));
+    } else if (A && A.majors) {
+      A.majors.forEach((m) => majors.push(m));
+    }
+    majors.sort((a, b) => {
+      const an = a.group === 'notChecked' ? 1 : 0, bn = b.group === 'notChecked' ? 1 : 0;
+      if (an !== bn) return bn - an;
+      const at = a.date === r.date ? 1 : 0, bt = b.date === r.date ? 1 : 0;
+      if (at !== bt) return bt - at;
+      if (a.date < b.date) return 1;
+      if (a.date > b.date) return -1;
+      return 0;
+    });
+    const week = [];
+    majors.slice(0, 2).forEach((m) => {
+      if (m.group === 'notChecked' || m.date !== r.date) week.push({ level: m.group === 'notChecked' ? 'red' : 'amber', text: m.text, week: true });
+    });
+    const nc = week.filter((w) => /not checked/.test(w.text));
+    const foot = amber.filter((a) => /^Expense: /.test(a.text));
+    const amberMain = amber.filter((a) => !foot.includes(a));
+    const list = nc.concat(red, amberMain, week.filter((w) => !nc.includes(w)), foot);
+    const total = dayAll.length + (A && A.count ? A.count : 0) + (A && A.questionCount ? A.questionCount : 0);
+    const top = list.slice(0, 2).map((a) => ({ level: a.level || 'amber', text: a.text }));
+    const removed = (dayAll.length - day.length) + weekRemoved;
+    out.top = top;
+    out.moreCount = Math.max(0, total - removed - top.length);
+  } else {
+    // No full details (offline copy): drop closed-shop items from the two shown lines; the count cannot be rebuilt.
+    const top = (r.top || []).filter((t) => !anomalyIsClosed(t, CLOSED_KEYS, shown));
+    out.moreCount = Math.max(0, (r.moreCount || 0) - ((r.top || []).length - top.length));
+    out.top = top;
+  }
+  return out;
+}
+function attnIsMajor(groupId, text) {
+  const t = String(text || '');
+  if (['notChecked', 'cash', 'dispatch', 'production', 'other'].includes(groupId)) return true;
+  if (groupId === 'closing' && /check stock/.test(t)) return true;
+  if (groupId === 'closing' && /closing stock not entered/.test(t) && !/closing blank/.test(t)) return true;
+  return false;
+}
+
+// Full details: hide closed-shop blanks in the attention cards and the shop list line.
+export function applyClosedFull(f) {
+  if (!f || !f.summary || !closedRuleOn(f.date)) return f;
+  const shown = closedShown(f.summary, f.date);
+  if (!shown.length) return f;
+  const out = Object.assign({}, f);
+  const S2 = Object.assign({}, f.summary);
+  S2.shops = (f.summary.shops || []).map((s) => (shown.includes(shopKey(s.name)) ? Object.assign({}, s, { closedShown: true }) : s));
+  S2.shopsNotCounted = (f.summary.shopsNotCounted || []).filter((n) => !shown.includes(shopKey(n)));
+  S2.shopsCheckStock = (f.summary.shopsCheckStock || []).filter((n) => !shown.includes(shopKey(n)));
+  S2.expensesHeldBack = (f.summary.expensesHeldBack || []).filter((h) => !shown.includes(shopKey(h.shop)));
+  out.summary = S2;
+  out.anomalies = (f.anomalies || []).filter((a) => !anomalyIsClosed(a, CLOSED_KEYS, shown));
+  // "Home: nothing entered" style notes under Day sales.
+  if (f.totals && Array.isArray(f.totals.caveats)) {
+    out.totals = Object.assign({}, f.totals, { caveats: f.totals.caveats.filter((c) => !shown.includes(textShopKey(c, CLOSED_KEYS))) });
+  }
+  if (f.weekAttention && Array.isArray(f.weekAttention.groups)) {
+    const A = Object.assign({}, f.weekAttention);
+    let removed = 0;
+    A.groups = f.weekAttention.groups.map((g) => {
+      const items = (g.items || []).filter((it) => {
+        const k = textShopKey(it.text, CLOSED_KEYS);
+        const drop = k && (it.date === f.date ? shown.includes(k) : closedRuleOn(it.date));
+        if (drop) removed++;
+        return !drop;
+      });
+      return Object.assign({}, g, { items });
+    }).filter((g) => g.items.length);
+    A.count = Math.max(0, (f.weekAttention.count || 0) - removed);
+    A.majors = (f.weekAttention.majors || []).filter((m) => {
+      const k = textShopKey(m.text, CLOSED_KEYS);
+      return !(k && (m.date === f.date ? shown.includes(k) : closedRuleOn(m.date)));
+    });
+    A.caughtUp = A.count === 0 && !(A.questionCount > 0);
+    out.weekAttention = A;
+  }
+  return out;
+}
+
 
 function readHead() {
   try { const h = JSON.parse(localStorage.getItem(REPORT_HEAD_KEY) || 'null'); return h && h.data && h.date ? h : null; } catch (e) { return null; }
@@ -22,6 +172,7 @@ function asOf(r) {
 }
 
 function shopFlag(s, S) {
+  if (s.closedShown) return '<span class="rp-flag grey">Closed</span>';
   if (s.isCredit) return '';
   if (s.checkStock) return '<span class="rp-flag red">Check stock</span>';
   if (s.hasAny && !s.counted) return '<span class="rp-flag amber">Not counted</span>';
@@ -33,11 +184,13 @@ function shopFlag(s, S) {
 }
 
 function shopSales(s) {
+  if (s.closedShown) return '—';
   if (!s.hasAny) return '—';
   if (!s.isCredit && !s.counted) return '<span class="rp-uncounted">not counted</span>';
   return esc(kw(s.sales));
 }
 function shopCash(s) {
+  if (s.closedShown) return '—';
   if (s.isCredit) return '<span class="rp-dimtxt">on credit</span>';
   return s.cashKind === 'recorded' || s.cashKind === 'calculated' ? esc(kw(s.cash)) : '—';
 }
@@ -159,7 +312,7 @@ export async function mount(panel) {
     const head = readHead();
     const headHere = head && head.date === date ? head : null;
     if (headHere) {
-      show(headHere.data);
+      show(applyClosedShort(headHere.data, null));
       status(`Saved copy, as of ${asOf(headHere.data)} (Malawi time). Getting the latest…`);
     } else {
       el('short').innerHTML = '<div class="rp-box rp-loading"><p>Loading the report…</p></div>';
@@ -167,15 +320,20 @@ export async function mount(panel) {
       status('');
     }
     try {
-      const r = await callApi('readReportSummary', { date, force: useForce });
+      const wantFull = closedRuleOn(date);
+      const [r, full] = await Promise.all([
+        callApi('readReportSummary', { date, force: useForce }),
+        wantFull ? callApi('readReportFull', { date, force: useForce }).catch(() => null) : Promise.resolve(null)
+      ]);
       if (my !== seq) return;
       if (!r || r.ok === false) {
         if (r && r.error === 'wrong_pin') { status('The Family PIN on this phone is not right. Enter the PIN, then tap Refresh.', 'warn'); return; }
         status('Could not load the report' + (r && r.error ? ': ' + r.error : '') + '. Tap Refresh to try again.', 'warn');
         return;
       }
-      show(r);
-      saveHead(date, r);
+      const shownR = applyClosedShort(r, full);
+      show(shownR);
+      saveHead(date, shownR);
       if (useForce) clearStale();
       status(`As of ${asOf(r)} (Malawi time)${r.practice ? ' · Practice example numbers' : ''}.`);
     } catch (err) {
@@ -204,7 +362,7 @@ export async function mount(panel) {
       const [mod, r] = await Promise.all([import('./report-full.js'), callApi('readReportFull', { date, force: false })]);
       if (my !== fullSeq) return;
       if (!r || r.ok === false) throw new Error(r && r.error || 'not loaded');
-      mod.renderFull(f, r);
+      mod.renderFull(f, applyClosedFull(r));
     } catch (err) {
       if (my !== fullSeq) return;
       f.innerHTML = '<div class="rp-box"><p class="rp-warn">Full details could not load. They need internet. Tap "Hide full details", then try again.</p></div>';
