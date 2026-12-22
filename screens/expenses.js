@@ -6,7 +6,7 @@ import {
   EXPENSE_EDIT_DAYS_BACK
 } from '../config.js';
 import { callApi, malawiToday, dmy, dmyText, daySerial } from '../api.js';
-import { queueSave, onOutboxChange, allItems, getItem, TEXT } from '../outbox.js';
+import { queueSave, onOutboxChange, allItems, getItem, waitingText, stateLabel, TEXT } from '../outbox.js';
 import { warnField, clearWarns } from '../warn.js';
 import { esc, kw, setupDateControl, renderDayWarnings, getWho, onWhoChange, notifySaved } from '../app.js';
 
@@ -399,7 +399,7 @@ export async function mount(panel) {
       replaces: replacing
     });
     showWarn(miss, it.id);
-    status.textContent = `${TEXT.waiting} (${filled} row(s) for ${dmy(date)}).`;
+    status.textContent = `${waitingText()} (${filled} row(s) for ${dmy(date)}).`;
     status.style.display = 'block';
     notifySaved('Saved on this phone');
     resetRows();
@@ -423,15 +423,15 @@ export async function mount(panel) {
       const before = seen[x.id];
       seen[x.id] = x.state;
       if (x.screen !== 'expenses' || before === x.state || !panel.isConnected) return;
-      if (x.state === 'landed') {
-        el('status').textContent = `${x.label}: ${TEXT.landed}. ${x.message}`;
+      if (x.state === 'landed' || x.state === 'accepted') {
+        el('status').textContent = `${x.label}: ${stateLabel(x)}.${x.message ? ' ' + x.message : ''}`;
         el('status').style.display = 'block';
         const fixBtn = el('warn').dataset.item === x.id ? el('warn-fix') : null;
-        if (fixBtn) fixBtn.hidden = false;
-      } else if (x.state === 'rejected' || x.state === 'check') {
+        if (fixBtn && x.state === 'landed') fixBtn.hidden = false;
+      } else if (x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check') {
         el('err').textContent = /Invalid expense rows/.test(x.message || '')
           ? `${x.label}: ${TEXT.rejected}. Kept on this phone. Tap Fix and resend.`
-          : `${x.label}: ${x.state === 'check' ? TEXT.check : TEXT.rejected}. ${x.message}`;
+          : `${x.label}: ${stateLabel(x)}. ${x.message || ''}`.trim();
         el('err').classList.add('show');
       }
     });

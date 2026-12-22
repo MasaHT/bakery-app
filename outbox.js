@@ -1,23 +1,51 @@
-// Offline saves ("outbox"), v47.
-// A Save is first kept on this phone, then sent to the sheet in the background.
-// Google Sheets stays the store: nothing here is treated as sheet truth.
-// Each save has a stable saveId; the Apps Script (v47+) applies one saveId once, so a resend cannot double-write.
+// Offline saves ("outbox"), v47 + fast-save switch.
+// A Save is first kept on this phone, then sent in the background.
+// Each save is stamped with route 'script' | 'fast' at queue time so a config flip never
+// double-sends one save. Reads stay on Apps Script; only the six writes follow the route.
 // The PIN is never stored in a queued save: it is read from the phone at send time, and never logged.
-import { SERVER_SAVE_ONCE } from './config.js';
-import { callApi, getPin, isValidPin, looksOffline, dmy, dmyText, malawiNowLabel } from './api.js';
+import { SERVER_SAVE_ONCE, USE_FAST_SAVE } from './config.js';
+import { callApi, callWrite, getPin, isValidPin, looksOffline, dmy, dmyText, malawiNowLabel } from './api.js';
 
 const KEY = 'bakery.outbox.v1';
 const NO_SAVE_ONCE_KEY = 'bakery.server.noSaveOnce';
 const listeners = new Set();
 const SENDABLE = ['waiting', 'sending'];
+/** Still not confirmed in the sheet — keep yellow "on this phone" overlays. */
+const PENDING_SHEET = ['waiting', 'sending', 'accepted', 'check', 'needs_check'];
 
 export const TEXT = {
   waiting: 'Saved on this phone, waiting to reach the sheet',
-  sending: 'Sending to the sheet…',
+  waitingFast: 'Saved on this phone, waiting to send',
+  sending: 'Sending…',
+  accepted: 'Saved',
   landed: 'Reached the sheet',
+  landedFast: 'Saved',
   rejected: 'Did not save',
-  check: 'Not sure it reached the sheet'
+  needs_check: 'Ask Masa to check',
+  check: 'Not sure it reached the sheet',
+  checkFast: 'Not sure it saved'
 };
+
+export function waitingText(route) {
+  return (route || currentRoute()) === 'fast' ? TEXT.waitingFast : TEXT.waiting;
+}
+
+export function stateLabel(item) {
+  const st = item && item.state;
+  const fast = item && item.route === 'fast';
+  if (st === 'waiting') return waitingText(item.route);
+  if (st === 'sending') return TEXT.sending;
+  if (st === 'accepted') return TEXT.accepted;
+  if (st === 'landed') return fast ? TEXT.landedFast : TEXT.landed;
+  if (st === 'rejected') return TEXT.rejected;
+  if (st === 'needs_check') return TEXT.needs_check;
+  if (st === 'check') return fast ? TEXT.checkFast : TEXT.check;
+  return st || '';
+}
+
+export function currentRoute() {
+  return USE_FAST_SAVE ? 'fast' : 'script';
+}
 
 function load() {
   try {
@@ -42,9 +70,9 @@ function update(id, patch) {
 
 export function allItems() { return load(); }
 export function onOutboxChange(fn) { listeners.add(fn); }
-export function pendingCount() { return load().filter((x) => SENDABLE.includes(x.state) || x.state === 'check').length; }
+export function pendingCount() { return load().filter((x) => PENDING_SHEET.includes(x.state)).length; }
 export function pendingFor(screen, match) {
-  return load().filter((x) => x.screen === screen && (SENDABLE.includes(x.state) || x.state === 'check') && (!match || match(x)));
+  return load().filter((x) => x.screen === screen && PENDING_SHEET.includes(x.state) && (!match || match(x)));
 }
 export function dismiss(id) { store(load().filter((x) => x.id !== id)); }
 export function getItem(id) { return load().find((x) => x.id === id) || null; }
@@ -65,6 +93,7 @@ export function serverSaveOnce() {
 /**
  * Keep a save on this phone and start sending it. Returns the item right away; never waits on the sheet.
  * item: { screen, action, payload, label, date, meta }
+ * route is stamped here from USE_FAST_SAVE and never changed — safe across switch flips.
  */
 export function queueSave(item) {
   const it = {
@@ -75,6 +104,7 @@ export function queueSave(item) {
     label: item.label,
     date: item.date || '',
     meta: item.meta || {},
+    route: item.route || currentRoute(),
     state: 'waiting',
     createdAt: Date.now(),
     savedAtLabel: malawiNowLabel(),
@@ -82,17 +112,34 @@ export function queueSave(item) {
     message: ''
   };
   // save-fix: a fixed copy of a rejected save takes the old one's place (the old one is removed only now, so nothing is lost before this point).
-  const list = load().filter((x) => !(item.replaces && x.id === item.replaces && x.state === 'rejected'));
+  const list = load().filter((x) => !(item.replaces && x.id === item.replaces && (x.state === 'rejected' || x.state === 'needs_check')));
   list.push(it);
   store(list);
   setTimeout(() => { flushOutbox(); }, 0);
   return it;
 }
 
-/** Resend a "not sure" save. Only offered when the sheet applies a saveId once. */
+/** Resend a "not sure" save. Only offered when the sheet applies a saveId once (script) or for fast (idempotent). */
 export function retry(id) {
-  update(id, { state: 'waiting', message: '', busyTries: 0 });
+  const it = getItem(id);
+  if (!it) return;
+  if (it.state === 'needs_check') return; // never resend needs_check by itself
+  update(id, { state: 'waiting', message: '', busyTries: 0, nextPollAt: 0 });
   flushOutbox({ force: true });
+}
+
+// ---- Plain words for fast-save refusal / needs_check reasons ----
+export function reasonText(reason) {
+  const r = String(reason || '').trim();
+  if (!r) return 'The save was refused.';
+  if (/stock_left_not_zero|Stock left is already/i.test(r)) return 'Stock left is already filled.';
+  if (/expense_ledger_full/i.test(r)) return 'Expense list is full.';
+  if (/already_counted|already counted/i.test(r)) return 'Already counted.';
+  if (/already_recorded|already recorded/i.test(r)) return 'Already recorded.';
+  if (/tab_missing|no_tab_for_month|no wholesale tab/i.test(r)) return 'Month tab is missing.';
+  if (/needs_check/i.test(r)) return 'Ask Masa to check the books.';
+  if (/^refused$/i.test(r)) return 'The save was refused.';
+  return dmyText(r);
 }
 
 // ---- What the sheet said, in plain words ----
@@ -141,6 +188,68 @@ function keptWholesale(res) {
   return (wh.skipped || []).map((s) => (s && (s.product || s.field)) ? `${s.product || s.field}${s.section ? ' (' + s.section + ')' : ''}` : String(s));
 }
 
+function applyFastResult(it, res) {
+  const sync = res && res.sync;
+  if (res && res.saved === true && (sync === 'pending' || !sync)) {
+    return update(it.id, {
+      state: 'accepted',
+      message: '',
+      duplicate: !!res.duplicate,
+      sync: 'pending',
+      nextPollAt: Date.now() + pollDelay(it, true),
+      pollTries: (it.pollTries || 0)
+    });
+  }
+  if (sync === 'synced' || sync === 'checked') {
+    return update(it.id, {
+      state: 'landed',
+      message: '',
+      sync,
+      duplicate: !!res.duplicate,
+      landedAt: malawiNowLabel(),
+      nextPollAt: 0
+    });
+  }
+  if (sync === 'refused') {
+    return update(it.id, {
+      state: 'rejected',
+      message: reasonText(res.reason),
+      sync,
+      duplicate: !!res.duplicate,
+      nextPollAt: 0
+    });
+  }
+  if (sync === 'needs_check') {
+    return update(it.id, {
+      state: 'needs_check',
+      message: reasonText(res.reason || 'needs_check'),
+      sync,
+      duplicate: !!res.duplicate,
+      nextPollAt: 0
+    });
+  }
+  // Unexpected but saved — keep following.
+  if (res && res.saved === true) {
+    return update(it.id, {
+      state: 'accepted',
+      message: '',
+      sync: sync || 'pending',
+      nextPollAt: Date.now() + pollDelay(it, true)
+    });
+  }
+  return update(it.id, {
+    state: 'rejected',
+    message: reasonText(res && res.error),
+    nextPollAt: 0
+  });
+}
+
+function pollDelay(it, first) {
+  // Back off on weak links: 3s → 6s → 12s → 24s → 48s → 60s cap.
+  const n = first ? 0 : (it.pollTries || 0);
+  return Math.min(3000 * Math.pow(2, n), 60000);
+}
+
 // ---- Sheet busy (save-fix) ----
 // These answers mean "nothing was written, try again", not "the sheet refused it".
 const BUSY_RE = /lock timeout|another process was holding the lock|save_in_progress|too many simultaneous|service invoked too many times|server error occurred|service timed out/i;
@@ -151,6 +260,7 @@ export function isBusyAnswer(res) { return !!res && res.ok !== true && BUSY_RE.t
 let flushing = null;
 let backoffMs = 0;
 let nextTry = 0;
+let pollTimer = null;
 
 async function withLock(fn) {
   if (navigator.locks && navigator.locks.request) {
@@ -166,27 +276,36 @@ export async function flushOutbox(opts = {}) {
 }
 
 async function runFlush(opts) {
-  if (!opts.force && Date.now() < nextTry) return;
+  if (!opts.force && Date.now() < nextTry) {
+    schedulePoll();
+    return;
+  }
   if (looksOffline()) return;
   if (!isValidPin(getPin())) return;
   try {
     await withLock(async () => {
-      // A save left 'sending' (app closed mid-send) is unclear: resend only if the sheet applies a saveId once.
+      // A save left 'sending' (app closed mid-send) is unclear: resend only if the destination is idempotent.
       load().filter((x) => x.state === 'sending').forEach((x) => {
-        update(x.id, serverSaveOnce() ? { state: 'waiting' } : { state: 'check', message: 'The app closed while sending. Check the sheet before saving again.' });
+        const safe = x.route === 'fast' || serverSaveOnce();
+        update(x.id, safe
+          ? { state: x.route === 'fast' && x.sync === 'pending' ? 'accepted' : 'waiting', message: '' }
+          : { state: 'check', message: 'The app closed while sending. Check the sheet before saving again.' });
       });
       for (;;) {
         const it = load().find((x) => x.state === 'waiting');
         if (!it) break;
         if (looksOffline() || !isValidPin(getPin())) break;
+        const route = it.route === 'fast' ? 'fast' : 'script';
+        // Never re-stamp route: a switch flip must not move an in-flight or waiting save.
+        if (!it.route) update(it.id, { route: 'script' });
         update(it.id, { state: 'sending', attempts: (it.attempts || 0) + 1 });
         let res;
         try {
-          res = await callApi(it.action, it.payload, { isWrite: true, saveId: it.saveId || it.id });
+          res = await callWrite(it.action, it.payload, { isWrite: true, saveId: it.saveId || it.id, route });
         } catch (err) {
           if (err && err.notSent) { update(it.id, { state: 'waiting' }); scheduleBackoff(); break; }
-          // The request may or may not have reached the sheet.
-          if (serverSaveOnce()) {
+          // The request may or may not have reached the destination.
+          if (route === 'fast' || serverSaveOnce()) {
             update(it.id, { state: 'waiting', message: '' });
             scheduleBackoff();
             break;
@@ -195,6 +314,29 @@ async function runFlush(opts) {
           break;
         }
         if (res && res.error === 'wrong_pin') { update(it.id, { state: 'waiting', message: 'Waiting for the Family PIN.' }); break; }
+        if (res && res.error === 'locked') {
+          const waitS = Math.max(1, Number(res.retry_after_s) || 600);
+          update(it.id, { state: 'waiting', message: `Wrong PIN too many times. Wait ${Math.ceil(waitS / 60)} min.` });
+          backoffMs = waitS * 1000;
+          nextTry = Date.now() + backoffMs;
+          registerSync();
+          break;
+        }
+        if (route === 'fast') {
+          if (res && res.ok === false && (res.error === 'unavailable' || res.error === 'bad_request')) {
+            if (res.error === 'bad_request') {
+              update(it.id, { state: 'rejected', message: 'Could not send this save.' });
+              continue;
+            }
+            update(it.id, { state: 'waiting', message: 'Server busy. Trying again by itself.' });
+            scheduleBackoff();
+            break;
+          }
+          applyFastResult(it, res);
+          backoffMs = 0;
+          nextTry = 0;
+          continue;
+        }
         if (res && res.retryLater) { update(it.id, { state: 'waiting' }); scheduleBackoff(); break; }
         if (isBusyAnswer(res)) {
           // The sheet was busy with another save. Try again by itself (15 s, 30 s, 1 min ... up to 5 min).
@@ -224,10 +366,74 @@ async function runFlush(opts) {
         backoffMs = 0;
         nextTry = 0;
       }
+      await pollAccepted({ force: !!opts.force });
     });
   } finally {
-    // nothing to release: runFlush's caller clears the running flag
+    schedulePoll();
   }
+}
+
+async function pollAccepted(opts = {}) {
+  if (looksOffline() || !isValidPin(getPin())) return;
+  const now = Date.now();
+  const list = load().filter((x) => x.state === 'accepted' && x.route === 'fast');
+  for (const it of list) {
+    if (!opts.force && it.nextPollAt && it.nextPollAt > now) continue;
+    if (looksOffline()) break;
+    let res;
+    try {
+      res = await callWrite(it.action, it.payload, { isWrite: true, saveId: it.saveId || it.id, route: 'fast' });
+    } catch (err) {
+      if (err && err.notSent) break;
+      // Lost reply while polling: try again later; same entry_id cannot double-save.
+      update(it.id, {
+        pollTries: (it.pollTries || 0) + 1,
+        nextPollAt: Date.now() + pollDelay(it, false)
+      });
+      continue;
+    }
+    if (res && res.error === 'wrong_pin') { update(it.id, { message: 'Waiting for the Family PIN.' }); break; }
+    if (res && res.error === 'locked') {
+      const waitS = Math.max(1, Number(res.retry_after_s) || 600);
+      update(it.id, {
+        message: `Wrong PIN too many times. Wait ${Math.ceil(waitS / 60)} min.`,
+        nextPollAt: Date.now() + waitS * 1000
+      });
+      break;
+    }
+    if (res && res.ok === false && res.error === 'unavailable') {
+      update(it.id, {
+        pollTries: (it.pollTries || 0) + 1,
+        nextPollAt: Date.now() + pollDelay(it, false)
+      });
+      continue;
+    }
+    const before = it.sync;
+    applyFastResult(it, res);
+    const after = getItem(it.id);
+    if (after && after.state === 'accepted') {
+      const tries = (it.pollTries || 0) + (after.sync === before ? 1 : 0);
+      update(it.id, {
+        pollTries: tries,
+        nextPollAt: Date.now() + pollDelay({ pollTries: tries }, false)
+      });
+    }
+  }
+}
+
+function schedulePoll() {
+  if (pollTimer) return;
+  const next = load()
+    .filter((x) => x.state === 'accepted' && x.route === 'fast')
+    .map((x) => x.nextPollAt || 0)
+    .filter((t) => t > 0)
+    .sort((a, b) => a - b)[0];
+  if (!next && !load().some((x) => x.state === 'accepted')) return;
+  const delay = Math.max(500, (next || Date.now() + 3000) - Date.now());
+  pollTimer = setTimeout(() => {
+    pollTimer = null;
+    flushOutbox().catch(() => {});
+  }, delay);
 }
 
 function scheduleBackoff() {
@@ -236,7 +442,9 @@ function scheduleBackoff() {
   registerSync();
 }
 
-export function waitingCount() { return load().filter((x) => x.state === 'waiting' || x.state === 'sending').length; }
+export function waitingCount() {
+  return load().filter((x) => x.state === 'waiting' || x.state === 'sending' || x.state === 'accepted').length;
+}
 
 /** Ask the browser to wake the app when the connection returns (Android Chrome Background Sync). No PIN is involved. */
 export function registerSync() {
@@ -282,7 +490,10 @@ export function startOutbox() {
     flushOutbox({ force: document.visibilityState === 'visible' });
   });
   window.addEventListener('pagehide', () => { flushOutbox(); });
-  setInterval(() => { if (load().some((x) => x.state === 'waiting')) flushOutbox(); }, 30000);
+  setInterval(() => {
+    const list = load();
+    if (list.some((x) => x.state === 'waiting' || x.state === 'accepted')) flushOutbox();
+  }, 30000);
   if (navigator.serviceWorker) {
     navigator.serviceWorker.addEventListener('message', async (e) => {
       if (!e.data || e.data.type !== 'outbox-sync') return;

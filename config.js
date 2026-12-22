@@ -14,7 +14,17 @@ const isMockOverride = (() => {
 export const DATA_MODE = (isMockOverride || !API_URL) ? 'mock' : 'live';
 export const TIMEOUT_READ_MS = 15000;
 export const TIMEOUT_WRITE_MS = 90000; // save-fix: was 25 s, shorter than the sheet's own 20 s lock wait + the save, so the phone gave up on saves that were still running
+export const TIMEOUT_FAST_SAVE_MS = 15000; // fast-save answers quickly; sheet sync continues in the background
 export const READ_RETRIES = 2;
+
+// THE SWITCH for the six write actions only. false (default) = today's Apps Script path.
+// true = POST to FAST_SAVE_URL; reads (including Report) always stay on Apps Script.
+// Flip back to false for a safe rollback: each queued save is stamped with its route at queue
+// time, so one save is never sent to both places.
+export let USE_FAST_SAVE = false;
+/** Test-only helper. The live app flips USE_FAST_SAVE in this file directly. */
+export function setUseFastSave(on) { USE_FAST_SAVE = !!on; }
+export const FAST_SAVE_URL = 'https://jumlop-bakery.apps.grok.bot';
 
 // v47 offline saves. PRACTICE_COPY stays false on the live app.
 export const PRACTICE_COPY = false;

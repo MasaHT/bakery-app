@@ -3,7 +3,9 @@ import {
   DATA_MODE,
   TIMEOUT_READ_MS,
   TIMEOUT_WRITE_MS,
-  READ_RETRIES
+  TIMEOUT_FAST_SAVE_MS,
+  READ_RETRIES,
+  FAST_SAVE_URL
 } from './config.js';
 
 export function malawiToday() {
@@ -134,23 +136,24 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function fetchWithTimeout(url, bodyText, timeoutMs) {
+async function fetchWithTimeout(url, bodyText, timeoutMs, contentType) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      headers: { 'Content-Type': contentType || 'text/plain;charset=utf-8' },
       body: bodyText,
       signal: ctrl.signal
     });
-    if (!res.ok) throw new Error(`Server returned ${res.status}`);
     const text = await res.text();
+    let data = null;
     try {
-      return JSON.parse(text);
+      data = JSON.parse(text);
     } catch (e) {
-      throw new Error('Could not read server reply');
+      data = null;
     }
+    return { res, data, text };
   } finally {
     clearTimeout(timer);
   }
@@ -159,7 +162,7 @@ async function fetchWithTimeout(url, bodyText, timeoutMs) {
 let mockModPromise = null;
 
 function takeResult(result) {
-  if (result && result.error === 'wrong_pin') handleWrongPin();
+  if (result && (result.error === 'wrong_pin' || result.error === 'bad_pin')) handleWrongPin();
   return result;
 }
 
@@ -176,6 +179,11 @@ export function setPracticeNet(v) {
 }
 export function looksOffline() {
   if (practiceNet() === 'offline') return true;
+  try {
+    if (typeof globalThis !== 'undefined' && typeof globalThis.__testOnline === 'boolean') {
+      return globalThis.__testOnline === false;
+    }
+  } catch (e) {}
   try { return navigator.onLine === false; } catch (e) { return false; }
 }
 
@@ -214,6 +222,107 @@ export class NotSentError extends Error {
   constructor() { super('No internet'); this.name = 'NotSentError'; this.notSent = true; }
 }
 
+export const WRITE_ACTIONS = new Set([
+  'saveEntryWithHandovers',
+  'saveStJohnEntry',
+  'saveExpense',
+  'saveExpenseEdit',
+  'saveProduction',
+  'saveDispatchCount'
+]);
+
+/** Override targets in automated tests only. Never used by the live app. */
+let testWriteUrl = null;
+let testFastSaveUrl = null;
+export function setTestWriteTargets(opts = {}) {
+  testWriteUrl = opts.scriptUrl == null ? testWriteUrl : opts.scriptUrl;
+  testFastSaveUrl = opts.fastUrl == null ? testFastSaveUrl : opts.fastUrl;
+}
+export function clearTestWriteTargets() {
+  testWriteUrl = null;
+  testFastSaveUrl = null;
+}
+
+function scriptWriteUrl() {
+  return testWriteUrl || API_URL;
+}
+
+function fastSaveBaseUrl() {
+  return (testFastSaveUrl || FAST_SAVE_URL || '').replace(/\/$/, '');
+}
+
+/**
+ * Six write actions only. route 'fast' → fast-save server; otherwise Apps Script.
+ * Reads must keep using callApi (always Apps Script / mock).
+ */
+export async function callWrite(action, payload = {}, opts = {}) {
+  const route = opts.route === 'fast' ? 'fast' : 'script';
+  if (route === 'fast') return callFastSave(action, payload, opts);
+  return callApi(action, payload, { ...opts, isWrite: true });
+}
+
+/** POST /api/save on the fast-save server. Same entry_id again returns status and never double-saves. */
+export async function callFastSave(action, payload = {}, opts = {}) {
+  const pin = getPin();
+  markReportStale();
+  if (looksOffline()) {
+    reportNetwork(false);
+    throw new NotSentError();
+  }
+  if (DATA_MODE === 'mock' && !testFastSaveUrl) {
+    // Practice mode with the switch on still uses the local mock unless a test fake is wired.
+    return callApi(action, payload, { ...opts, isWrite: true });
+  }
+
+  const entryId = opts.saveId || opts.entry_id;
+  const body = {
+    action,
+    payload,
+    pin,
+    saveId: entryId,
+    entry_id: entryId
+  };
+  if (payload && typeof payload === 'object' && payload.date) body.date = payload.date;
+  if (payload && typeof payload === 'object' && payload.shop) body.shop = payload.shop;
+
+  const bodyText = JSON.stringify(body);
+  const url = `${fastSaveBaseUrl()}/api/save`;
+  try {
+    const { res, data } = await fetchWithTimeout(url, bodyText, TIMEOUT_FAST_SAVE_MS, 'application/json');
+    if (!data || typeof data !== 'object') {
+      reportNetwork(false);
+      throw new Error(res && res.ok ? 'Could not read server reply' : `Server returned ${res ? res.status : 0}`);
+    }
+    if (data.error === 'bad_pin' || data.error === 'wrong_pin') {
+      reportNetwork(true);
+      return takeResult({ ok: false, error: 'wrong_pin' });
+    }
+    if (data.error === 'locked') {
+      reportNetwork(true);
+      return {
+        ok: false,
+        error: 'locked',
+        retry_after_s: data.retry_after_s || Number(res.headers.get('Retry-After')) || 600
+      };
+    }
+    if (!res.ok || data.ok === false) {
+      reportNetwork(true);
+      return {
+        ok: false,
+        error: data.error || `Server returned ${res.status}`,
+        retry_after_s: data.retry_after_s,
+        fast: true
+      };
+    }
+    reportNetwork(true);
+    return takeResult({ ...data, fast: true });
+  } catch (err) {
+    if (err && err.notSent) throw err;
+    if (isNetworkError(err)) reportNetwork(false);
+    throw err;
+  }
+}
+
 export async function callApi(action, payload = {}, opts = {}) {
   const isWrite = !!opts.isWrite;
   const pin = getPin();
@@ -223,7 +332,7 @@ export async function callApi(action, payload = {}, opts = {}) {
     reportNetwork(false);
     throw new NotSentError();
   }
-  if (DATA_MODE === 'mock') {
+  if (DATA_MODE === 'mock' && !testWriteUrl) {
     if (!mockModPromise) mockModPromise = import('./mock.js');
     const mock = await mockModPromise;
     const res = await mock.runMock(action, payload, pin, opts.saveId);
@@ -240,13 +349,16 @@ export async function callApi(action, payload = {}, opts = {}) {
   const bodyText = JSON.stringify(opts.saveId ? { action, payload, pin, saveId: opts.saveId } : { action, payload, pin });
   const timeoutMs = isWrite ? TIMEOUT_WRITE_MS : TIMEOUT_READ_MS;
   const maxAttempts = isWrite ? 1 : 1 + READ_RETRIES;
+  const url = isWrite ? scriptWriteUrl() : (testWriteUrl || API_URL);
 
   let lastErr = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const result = takeResult(await fetchWithTimeout(API_URL, bodyText, timeoutMs));
+      const { res, data } = await fetchWithTimeout(url, bodyText, timeoutMs, 'text/plain;charset=utf-8');
+      if (!res.ok) throw new Error(`Server returned ${res.status}`);
+      if (!data || typeof data !== 'object') throw new Error('Could not read server reply');
       reportNetwork(true);
-      return result;
+      return takeResult(data);
     } catch (err) {
       lastErr = err;
       if (isNetworkError(err)) reportNetwork(false);

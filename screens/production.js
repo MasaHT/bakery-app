@@ -6,7 +6,7 @@ import {
   DISPLAY_NAMES
 } from '../config.js';
 import { callApi, malawiToday, dmy, dmyText, getLastRead, saveLastRead } from '../api.js';
-import { queueSave, pendingFor, onOutboxChange, allItems, TEXT } from '../outbox.js';
+import { queueSave, pendingFor, onOutboxChange, allItems, waitingText, stateLabel } from '../outbox.js';
 import { esc, kw, num, setupDateControl, renderDayWarnings, notifySaved } from '../app.js';
 
 function displayName(n) {
@@ -427,7 +427,7 @@ export async function mount(panel) {
     prDirty = false;
     el('replace').checked = false;
     paint(prState, prSource, prLoadedDate, {});
-    el('save-msg').textContent = `${TEXT.waiting}. Yellow boxes are on this phone until the sheet takes them.`;
+    el('save-msg').textContent = `${waitingText()}. Yellow boxes stay until it is in the books.`;
     el('save-msg').classList.add('show');
     notifySaved('Saved on this phone');
   });
@@ -440,10 +440,10 @@ export async function mount(panel) {
       const before = seen[x.id];
       seen[x.id] = x.state;
       if (x.screen !== 'production' || before === x.state) return;
-      if (x.state !== 'landed' && x.state !== 'rejected' && x.state !== 'check') return;
+      if (x.state !== 'landed' && x.state !== 'accepted' && x.state !== 'rejected' && x.state !== 'check' && x.state !== 'needs_check') return;
       if (!panel.isConnected || x.date !== el('date').value) return;
-      const bad = x.state !== 'landed';
-      el(bad ? 'save-err' : 'save-msg').textContent = `${bad ? (x.state === 'check' ? TEXT.check : TEXT.rejected) : TEXT.landed}: ${x.message}`;
+      const bad = x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check';
+      el(bad ? 'save-err' : 'save-msg').textContent = `${stateLabel(x)}${x.message ? ': ' + x.message : ''}`;
       el(bad ? 'save-err' : 'save-msg').classList.add('show');
       // A refused save puts its numbers back in the boxes so they can be fixed and saved again.
       const back = {};

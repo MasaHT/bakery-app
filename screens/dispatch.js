@@ -9,7 +9,7 @@ import {
   DISPLAY_NAMES
 } from '../config.js';
 import { callApi, malawiToday, dmy, dmyText, daySerial, getLastRead, saveLastRead } from '../api.js';
-import { queueSave, pendingFor, onOutboxChange, allItems, TEXT } from '../outbox.js';
+import { queueSave, pendingFor, onOutboxChange, allItems, waitingText, stateLabel } from '../outbox.js';
 import { esc, num, setupDateControl, renderDayWarnings, getWho, onWhoChange, notifySaved } from '../app.js';
 
 function displayName(n) {
@@ -272,7 +272,7 @@ export async function mount(panel) {
 
   function statusLine(date) {
     const S = dpState;
-    if (dpPending) return `${dmy(date)} · ${TEXT.waiting}`;
+    if (dpPending) return `${dmy(date)} · ${waitingText(dpPending.route)}`;
     return `${dmy(date)} · ${S.counted ? `already counted${S.name ? ` by ${S.name}` : ''}` : 'not counted yet'}`;
   }
 
@@ -415,7 +415,7 @@ export async function mount(panel) {
     });
     el('correct').checked = false;
     render();
-    el('save-msg').textContent = `${TEXT.waiting}.`;
+    el('save-msg').textContent = `${waitingText()}.`;
     el('save-msg').classList.add('show');
     el('status').textContent = statusLine(dpLoaded);
     notifySaved('Saved on this phone');
@@ -428,12 +428,12 @@ export async function mount(panel) {
       const before = seen[x.id];
       seen[x.id] = x.state;
       if (x.screen !== 'dispatch' || before === x.state) return;
-      if (x.state !== 'landed' && x.state !== 'rejected' && x.state !== 'check') return;
+      if (x.state !== 'landed' && x.state !== 'accepted' && x.state !== 'rejected' && x.state !== 'check' && x.state !== 'needs_check') return;
       if (!panel.isConnected || x.date !== el('date').value) return;
-      const bad = x.state !== 'landed';
+      const bad = x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check';
       el('save-msg').classList.remove('show');
       el('save-err').classList.remove('show');
-      el(bad ? 'save-err' : 'save-msg').textContent = `${bad ? (x.state === 'check' ? TEXT.check : TEXT.rejected) : TEXT.landed}: ${x.message}`;
+      el(bad ? 'save-err' : 'save-msg').textContent = `${stateLabel(x)}${x.message ? ': ' + x.message : ''}`;
       el(bad ? 'save-err' : 'save-msg').classList.add('show');
       const back = {};
       if (x.state === 'rejected') {

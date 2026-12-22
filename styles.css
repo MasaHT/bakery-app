@@ -778,8 +778,8 @@ button.save:disabled, .btn-primary:disabled { opacity: 0.55; cursor: wait; }
 .outbox-item:first-of-type { border-top: 0; }
 .outbox-item .ob-state { font-weight: 650; }
 .outbox-item.st-waiting .ob-state, .outbox-item.st-sending .ob-state { color: var(--amber); }
-.outbox-item.st-landed .ob-state { color: #1f7a35; }
-.outbox-item.st-rejected .ob-state, .outbox-item.st-check .ob-state { color: var(--red); }
+.outbox-item.st-accepted .ob-state, .outbox-item.st-landed .ob-state { color: #1f7a35; }
+.outbox-item.st-rejected .ob-state, .outbox-item.st-check .ob-state, .outbox-item.st-needs_check .ob-state { color: var(--red); }
 .outbox-item .ob-msg { display: block; margin-top: 2px; }
 .outbox-item .ob-actions { margin-top: 4px; display: flex; gap: 8px; }
 .outbox-item button { font-size: 0.8rem; padding: 3px 10px; }

@@ -272,11 +272,11 @@ export async function mount(panel) {
   const el = (id) => panel.querySelector('#rp-' + id);
   setupDateControl(el('date'), el('date-chips'), { maxToday: true });
 
-  // The report is the sheet only. Saves still on this phone are not in it, and are never added in.
+  // The report is the sheet only. Saves still on this phone (or saved but not yet in the sheet) are not in it.
   function showPending() {
-    const n = allItems().filter((x) => ['waiting', 'sending', 'check'].includes(x.state)).length;
+    const n = allItems().filter((x) => ['waiting', 'sending', 'accepted', 'check', 'needs_check'].includes(x.state)).length;
     el('pending').hidden = !n;
-    el('pending').textContent = n ? `${n} save(s) on this phone have not reached the sheet yet, so they are not in this report.` : '';
+    el('pending').textContent = n ? `${n} save(s) are not in this report yet.` : '';
   }
   onOutboxChange(showPending);
   showPending();

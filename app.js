@@ -1,6 +1,6 @@
 import { DATA_MODE, WHO_QUICK_NAMES } from './config.js';
 import { malawiToday, dmy, addDays, dowOf, getPin, setPin, isValidPin, onWrongPin, onNetworkStatus, callApi, looksOffline, pruneLastReads } from './api.js';
-import { startOutbox, flushOutbox, onOutboxChange, allItems, dismiss, dismissFinished, retry, serverSaveOnce, TEXT as OUTBOX_TEXT } from './outbox.js';
+import { startOutbox, flushOutbox, onOutboxChange, allItems, dismiss, dismissFinished, retry, serverSaveOnce, stateLabel } from './outbox.js';
 
 const WHO_STORAGE_KEY = 'bakery.who';
 const TAB_STORAGE_KEY = 'bakery.tab';
@@ -471,21 +471,24 @@ function renderOutbox() {
   const items = allItems();
   if (!items.length) { bar.hidden = true; bar.innerHTML = ''; return; }
   const waiting = items.filter((x) => x.state === 'waiting' || x.state === 'sending').length;
-  const problems = items.filter((x) => x.state === 'rejected' || x.state === 'check').length;
+  const accepted = items.filter((x) => x.state === 'accepted').length;
+  const problems = items.filter((x) => x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check').length;
   const landed = items.filter((x) => x.state === 'landed').length;
-  bar.classList.toggle('all-done', !waiting && !problems);
+  bar.classList.toggle('all-done', !waiting && !accepted && !problems);
   const head = waiting
-    ? `${waiting} save(s) on this phone, waiting to reach the sheet`
-    : problems ? `${problems} save(s) need a look` : 'All saves reached the sheet';
+    ? `${waiting} save(s) on this phone, waiting to send`
+    : accepted
+      ? `${accepted} save(s) saved, finishing…`
+      : problems ? `${problems} save(s) need a look` : 'All saves done';
   bar.innerHTML = `
     <h3>${esc(head)}</h3>
     ${items.slice().reverse().map((x) => `
       <div class="outbox-item st-${esc(x.state)}">
-        <strong>${esc(x.label)}</strong> · <span class="ob-state">${esc(x.state === 'rejected' ? OUTBOX_TEXT.rejected : OUTBOX_TEXT[x.state] || x.state)}</span>
+        <strong>${esc(x.label)}</strong> · <span class="ob-state">${esc(stateLabel(x))}</span>
         <small> (kept on phone ${esc(x.savedAtLabel || '')})</small>
         ${x.message ? `<span class="ob-msg">${esc(x.message)}</span>` : ''}
-        ${x.state === 'landed' || x.state === 'rejected' || x.state === 'check' ? `<div class="ob-actions">
-          ${x.state === 'check' && serverSaveOnce() ? `<button type="button" data-ob-retry="${esc(x.id)}">Send again</button>` : ''}
+        ${x.state === 'landed' || x.state === 'accepted' || x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check' ? `<div class="ob-actions">
+          ${x.state === 'check' && (x.route === 'fast' || serverSaveOnce()) ? `<button type="button" data-ob-retry="${esc(x.id)}">Send again</button>` : ''}
           ${x.state === 'rejected' && x.screen === 'expenses' && Array.isArray(x.payload?.expenses) ? `<button type="button" data-ob-fix="${esc(x.id)}">Fix and resend</button>` : ''}
           <button type="button" data-ob-ok="${esc(x.id)}">OK</button></div>` : ''}
       </div>`).join('')}
