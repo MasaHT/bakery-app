@@ -3,7 +3,7 @@
 // Each save is stamped with route 'script' | 'fast' at queue time so a config flip never
 // double-sends one save. Reads stay on Apps Script; only the six writes follow the route.
 // The PIN is never stored in a queued save: it is read from the phone at send time, and never logged.
-import { SERVER_SAVE_ONCE, USE_FAST_SAVE } from './config.js';
+import { SERVER_SAVE_ONCE, isFastSaveActive } from './config.js';
 import { callApi, callWrite, callFastStatus, getPin, isValidPin, looksOffline, dmy, dmyText, malawiNowLabel } from './api.js';
 
 const KEY = 'bakery.outbox.v1';
@@ -76,7 +76,7 @@ export function outboxHeading(items) {
 }
 
 export function currentRoute() {
-  return USE_FAST_SAVE ? 'fast' : 'script';
+  return isFastSaveActive() ? 'fast' : 'script';
 }
 
 function load() {
@@ -164,7 +164,7 @@ export function blockedByEarlier(it, list = load()) {
 /**
  * Keep a save on this phone and start sending it. Returns the item right away; never waits on the sheet.
  * item: { screen, action, payload, label, date, meta }
- * route is stamped here from USE_FAST_SAVE and never changed — safe across switch flips.
+ * route is stamped here from isFastSaveActive() and never changed — safe across switch/pilot flips.
  */
 export function queueSave(item) {
   const it = {

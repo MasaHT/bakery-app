@@ -477,4 +477,19 @@ describe('E2E switch off (Apps Script fake, main parity)', () => {
     await waitOutbox((items) => items.some((x) => x.screen === 'dispatch' && x.state === 'landed' && x.route === 'script'));
     assert.equal(fastFake.state.calls.length, 0);
   });
+
+  it('Production/Dispatch date max is 2027-01-31 (Dec 31 / Jan 1 / Jan 31 in range)', async () => {
+    await openProduction();
+    assert.equal(await page.locator('#pr-date').getAttribute('max'), '2027-01-31');
+    for (const d of ['2026-12-31', '2027-01-01', '2027-01-31']) {
+      await page.fill('#pr-date', d);
+      assert.equal(await page.locator('#pr-date').inputValue(), d);
+    }
+    await openDispatch();
+    assert.equal(await page.locator('#dp-date').getAttribute('max'), '2027-01-31');
+    for (const d of ['2026-12-31', '2027-01-01', '2027-01-31']) {
+      await page.fill('#dp-date', d);
+      assert.equal(await page.locator('#dp-date').inputValue(), d);
+    }
+  });
 });

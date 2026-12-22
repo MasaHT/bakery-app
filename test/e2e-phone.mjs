@@ -375,7 +375,7 @@ describe('E2E phone screens (fast-save)', () => {
 
   it('SW cache bump: waiting save still sends after update', async () => {
     const realSw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
-    const oldSw = realSw.replace(/jumlop-bakery-shell-v26/g, 'jumlop-bakery-shell-v25-e2e');
+    const oldSw = realSw.replace(/jumlop-bakery-shell-v27/g, 'jumlop-bakery-shell-v26-e2e');
     swOverride = oldSw;
 
     await page.goto(`${appUrl}/?mock=1`, { waitUntil: 'networkidle' });
@@ -414,5 +414,85 @@ describe('E2E phone screens (fast-save)', () => {
     await waitOutbox((list) => list.some((x) => x.state === 'accepted' || x.state === 'landed'), 10000);
     await shot('e2e_phone_sw_upgrade_waiting_save.png');
     assert.ok(fastFake.state.calls.some((c) => c.action === 'saveExpense'));
+  });
+});
+
+describe('E2E per-phone pilot and January dates', () => {
+  async function wirePilotOnly() {
+    await page.evaluate(async ({ fastUrl, scriptUrl }) => {
+      const config = await import('./config.js');
+      config.setUseFastSave(false);
+      config.setAllowFastSavePilot(true);
+      const api = await import('./api.js');
+      api.setTestWriteTargets({ fastUrl, scriptUrl, useFastSave: false });
+      api.setPin('123456');
+    }, { fastUrl, scriptUrl });
+  }
+
+  it('?fast=1 turns pilot on, strips the param, shows the sign, and remembers after reopen', async () => {
+    await page.goto(`${appUrl}/?mock=1&fast=1`, { waitUntil: 'networkidle' });
+    await passWhoAndPin();
+    await wirePilotOnly();
+    const url = page.url();
+    assert.equal(new URL(url).searchParams.has('fast'), false);
+    assert.equal(await page.locator('#pilot-sign').isVisible(), true);
+    assert.match(await page.locator('#pilot-sign').innerText(), /Fast save on/);
+    const stored = await page.evaluate(() => localStorage.getItem('bakery.fastSave.pilot'));
+    assert.equal(stored, '1');
+    const route = await page.evaluate(async () => {
+      const o = await import('./outbox.js');
+      return o.currentRoute();
+    });
+    assert.equal(route, 'fast');
+    await shot('e2e_phone_pilot_sign.png');
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await passWhoAndPin();
+    await wirePilotOnly();
+    assert.equal(await page.locator('#pilot-sign').isVisible(), true);
+    assert.equal(await page.evaluate(() => localStorage.getItem('bakery.fastSave.pilot')), '1');
+  });
+
+  it('?fast=0 turns pilot off and hides the sign', async () => {
+    await page.evaluate(() => localStorage.setItem('bakery.fastSave.pilot', '1'));
+    await page.goto(`${appUrl}/?mock=1&fast=0`, { waitUntil: 'networkidle' });
+    await passWhoAndPin();
+    await wirePilotOnly();
+    assert.equal(new URL(page.url()).searchParams.has('fast'), false);
+    assert.equal(await page.locator('#pilot-sign').isVisible(), false);
+    assert.equal(await page.evaluate(() => localStorage.getItem('bakery.fastSave.pilot')), null);
+    const route = await page.evaluate(async () => {
+      const o = await import('./outbox.js');
+      return o.currentRoute();
+    });
+    assert.equal(route, 'script');
+  });
+
+  it('phones without the pilot see no sign when USE_FAST_SAVE is off', async () => {
+    await page.goto(`${appUrl}/?mock=1`, { waitUntil: 'networkidle' });
+    await page.evaluate(() => {
+      localStorage.clear();
+      sessionStorage.clear();
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    await passWhoAndPin();
+    await wirePilotOnly();
+    assert.equal(await page.locator('#pilot-sign').isVisible(), false);
+  });
+
+  it('production and dispatch date inputs allow through 2027-01-31', async () => {
+    await page.click('#tab-production');
+    await page.locator('#panel-production').waitFor({ state: 'visible', timeout: 8000 });
+    assert.equal(await page.locator('#pr-date').getAttribute('max'), '2027-01-31');
+    assert.equal(await page.locator('#pr-date').getAttribute('min'), '2026-11-07');
+    await page.fill('#pr-date', '2027-01-31');
+    assert.equal(await page.locator('#pr-date').inputValue(), '2027-01-31');
+
+    await page.click('#tab-dispatch');
+    await page.locator('#panel-dispatch').waitFor({ state: 'visible', timeout: 8000 });
+    assert.equal(await page.locator('#dp-date').getAttribute('max'), '2027-01-31');
+    assert.equal(await page.locator('#dp-date').getAttribute('min'), '2026-11-17');
+    await page.fill('#dp-date', '2027-01-01');
+    assert.equal(await page.locator('#dp-date').inputValue(), '2027-01-01');
   });
 });

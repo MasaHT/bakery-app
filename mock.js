@@ -396,7 +396,7 @@ function mockSaveExpenseEdit(data) {
 }
 
 function mockReadProduction(date) {
-  if (!date || date < PRODUCTION_MIN_DATE || date > PRODUCTION_MAX_DATE) return { ok: false, error: 'Choose 07/11/2026–31/12/2026.' };
+  if (!date || date < PRODUCTION_MIN_DATE || date > PRODUCTION_MAX_DATE) return { ok: false, error: `Choose ${dmy(PRODUCTION_MIN_DATE)}–${dmy(PRODUCTION_MAX_DATE)}.` };
   let state = mockDb.production[date];
   if (!state) {
     state = {
@@ -429,7 +429,7 @@ function mockSaveProduction(data) {
   // Like the sheet: a save does not need the phone to have loaded the day first.
   if (!mockDb.production[data.date]) mockReadProduction(data.date);
   const st = mockDb.production[data.date];
-  if (!st) return { ok: false, error: 'Choose 07/11/2026–31/12/2026.' };
+  if (!st) return { ok: false, error: `Choose ${dmy(PRODUCTION_MIN_DATE)}–${dmy(PRODUCTION_MAX_DATE)}.` };
   if (data.replace) {
     for (const it of data.items || []) {
       const row = st.rows.find((r) => r.name === it.name); if (!row) continue;
@@ -477,7 +477,7 @@ function mockBack(date, name) {
 const MOCK_BASE = { Puff: 297, Mandazi: 402, Obama: 260, Chintuwisa: 36, Baguma: 72, 'Bin Laden': 45, Coil: 1 };
 
 function mockReadDispatch(date) {
-  if (!date || date < DISPATCH_MIN_DATE || date > DISPATCH_MAX_DATE) return { ok: false, error: 'The dispatch room count is set up for 17/11/2026–31/12/2026 only.' };
+  if (!date || date < DISPATCH_MIN_DATE || date > DISPATCH_MAX_DATE) return { ok: false, error: `The dispatch room count is set up for ${dmy(DISPATCH_MIN_DATE)}–${dmy(DISPATCH_MAX_DATE)} only.` };
   const today = malawiToday(), diff = daySerial(today) - daySerial(date);
   let windowNote = '';
   if (diff < 0) windowNote = 'This date is in the future. Count today’s room or up to 3 days back.';

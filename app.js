@@ -1,4 +1,11 @@
-import { DATA_MODE, WHO_QUICK_NAMES } from './config.js';
+import {
+  DATA_MODE,
+  WHO_QUICK_NAMES,
+  APP_SHELL_VERSION,
+  ALLOW_FAST_SAVE_PILOT,
+  isFastSavePilotOn,
+  setFastSavePilot
+} from './config.js';
 import { malawiToday, dmy, addDays, dowOf, getPin, setPin, isValidPin, onWrongPin, onNetworkStatus, callApi, looksOffline, pruneLastReads } from './api.js';
 import { startOutbox, flushOutbox, onOutboxChange, visibleItems, dismiss, dismissFinished, retry, serverSaveOnce, stateLabel, statusLine, outboxHeading } from './outbox.js';
 // statusLine kept for screens; the Saves bar shows label+state only (full text on-screen or when that tab is closed).
@@ -621,6 +628,73 @@ function registerSW() {
   }
 }
 
+/** Update the tiny “Fast save on” sign. Hidden for phones without the pilot. */
+export function refreshPilotSign() {
+  const el = document.getElementById('pilot-sign');
+  if (!el) return;
+  const on = isFastSavePilotOn();
+  el.hidden = !on;
+  if (on) el.textContent = `${APP_SHELL_VERSION} · Fast save on`;
+}
+
+/**
+ * ?fast=1 turns the per-phone pilot on; ?fast=0 turns it off.
+ * Remembers in localStorage, then strips the parameter without reloading.
+ */
+export function applyFastSavePilotFromUrl() {
+  try {
+    const u = new URL(location.href);
+    const fast = u.searchParams.get('fast');
+    if (fast !== '1' && fast !== '0') return false;
+    setFastSavePilot(fast === '1');
+    u.searchParams.delete('fast');
+    const qs = u.searchParams.toString();
+    const next = u.pathname + (qs ? `?${qs}` : '') + u.hash;
+    history.replaceState(null, '', next);
+    refreshPilotSign();
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * Installed iPhone (and other standalone) PWAs open at start_url without query params
+ * and may not share Safari’s localStorage. Long-press the brand title (~2s), then confirm,
+ * to flip the pilot — accidental taps do nothing.
+ */
+function initPilotBrandToggle() {
+  const title = document.getElementById('brand-title');
+  if (!title) return;
+  let timer = null;
+  const clear = () => { if (timer) { clearTimeout(timer); timer = null; } };
+  const arm = () => {
+    clear();
+    timer = setTimeout(() => {
+      timer = null;
+      if (!ALLOW_FAST_SAVE_PILOT) {
+        window.alert('Fast-save pilot is turned off for everyone right now.');
+        return;
+      }
+      const on = isFastSavePilotOn();
+      const ok = window.confirm(on
+        ? 'Turn off fast save on this phone?'
+        : 'Turn on fast save on this phone only?');
+      if (!ok) return;
+      setFastSavePilot(!on);
+      refreshPilotSign();
+    }, 2000);
+  };
+  title.addEventListener('pointerdown', (e) => {
+    if (e.button != null && e.button !== 0) return;
+    arm();
+  });
+  title.addEventListener('pointerup', clear);
+  title.addEventListener('pointercancel', clear);
+  title.addEventListener('pointerleave', clear);
+  title.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
 // Boot shell
 const modePill = document.getElementById('mode-pill');
 if (DATA_MODE === 'mock') {
@@ -629,6 +703,9 @@ if (DATA_MODE === 'mock') {
 } else {
   modePill.hidden = true;
 }
+applyFastSavePilotFromUrl();
+refreshPilotSign();
+initPilotBrandToggle();
 pruneLastReads();
 initOfflineBanner();
 initOutboxBar();

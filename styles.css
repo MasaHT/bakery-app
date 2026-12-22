@@ -57,6 +57,14 @@ button, a, input, select, textarea, label, .sold {
 .brand-text { flex: 1; min-width: 0; }
 .brand-text h1 { font-size: 1.25rem; margin: 0; font-weight: 700; line-height: 1.15; }
 .sub { font-size: 0.82rem; color: var(--muted); margin: 1px 0 0; }
+.pilot-sign {
+  font-size: 0.68rem;
+  color: var(--muted);
+  margin: 2px 0 0;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+#brand-title { -webkit-user-select: none; user-select: none; }
 
 .mode-pill {
   font-size: 0.72rem;

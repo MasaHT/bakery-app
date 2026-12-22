@@ -17,7 +17,18 @@ import {
 
 installHarness();
 
-import { setUseFastSave } from '../config.js';
+import {
+  setUseFastSave,
+  setAllowFastSavePilot,
+  setFastSavePilot,
+  isFastSavePilotOn,
+  isFastSaveActive,
+  PRODUCTION_MIN_DATE,
+  PRODUCTION_MAX_DATE,
+  DISPATCH_MIN_DATE,
+  DISPATCH_MAX_DATE
+} from '../config.js';
+import { runMock } from '../mock.js';
 import {
   setPin,
   clearPin,
@@ -72,6 +83,7 @@ after(async () => {
 
 beforeEach(() => {
   setUseFastSave(false);
+  setAllowFastSavePilot(true);
   clearTestWriteTargets();
   setTestWriteTargets({ scriptUrl, fastUrl });
   setOnline(true);
@@ -535,5 +547,109 @@ describe('heading and reason text', () => {
     assert.equal(currentRoute(), 'script');
     setUseFastSave(true);
     assert.equal(currentRoute(), 'fast');
+  });
+});
+
+describe('per-phone fast-save pilot', () => {
+  it('pilot on: new saves take the fast route while USE_FAST_SAVE stays off', async () => {
+    setUseFastSave(false);
+    setFastSavePilot(true);
+    assert.equal(isFastSavePilotOn(), true);
+    assert.equal(isFastSaveActive(), true);
+    assert.equal(currentRoute(), 'fast');
+    const item = queueSave(payloads().saveExpense);
+    assert.equal(item.route, 'fast');
+    await settle((list) => list.some((x) => x.id === item.id && (x.state === 'accepted' || x.state === 'landed')));
+    assert.ok(fastFake.state.calls.some((c) => c.action === 'saveExpense'));
+    assert.equal(scriptFake.state.calls.filter((c) => c.action === 'saveExpense').length, 0);
+  });
+
+  it('pilot off: stays on the script route', async () => {
+    setUseFastSave(false);
+    setFastSavePilot(false);
+    assert.equal(isFastSavePilotOn(), false);
+    assert.equal(currentRoute(), 'script');
+    const item = queueSave(payloads().saveExpense);
+    assert.equal(item.route, 'script');
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'landed'));
+    assert.equal(fastFake.state.calls.length, 0);
+  });
+
+  it('pilot is remembered after clearing session state (reopen)', () => {
+    setUseFastSave(false);
+    setFastSavePilot(true);
+    assert.equal(localStorage.getItem('bakery.fastSave.pilot'), '1');
+    // Simulate a later boot: USE_FAST_SAVE still false, storage still has the flag.
+    assert.equal(isFastSavePilotOn(), true);
+    assert.equal(isFastSaveActive(), true);
+    assert.equal(currentRoute(), 'fast');
+  });
+
+  it('ALLOW_FAST_SAVE_PILOT false disables every phone’s pilot', () => {
+    setUseFastSave(false);
+    setFastSavePilot(true);
+    setAllowFastSavePilot(false);
+    assert.equal(isFastSavePilotOn(), false);
+    assert.equal(isFastSaveActive(), false);
+    assert.equal(currentRoute(), 'script');
+    setAllowFastSavePilot(true);
+    assert.equal(isFastSavePilotOn(), true);
+    assert.equal(currentRoute(), 'fast');
+  });
+
+  it('switching pilot with saves queued keeps each stamped route; nothing hits both', async () => {
+    setUseFastSave(false);
+    setFastSavePilot(false);
+    setOnline(false);
+    const scriptItem = queueSave(payloads().saveExpense);
+    assert.equal(scriptItem.route, 'script');
+    setFastSavePilot(true);
+    const fastItem = queueSave(payloads().saveProduction);
+    assert.equal(fastItem.route, 'fast');
+    setOnline(true);
+    await settle((list) => {
+      const A = list.find((x) => x.id === scriptItem.id);
+      const B = list.find((x) => x.id === fastItem.id);
+      return A && B && A.state === 'landed' && (B.state === 'accepted' || B.state === 'landed');
+    }, 6000);
+    assert.equal(getItem(scriptItem.id).route, 'script');
+    assert.equal(getItem(fastItem.id).route, 'fast');
+    assert.equal(fastFake.state.calls.some((c) => c.action === 'saveExpense'), false);
+    assert.equal(scriptFake.state.calls.some((c) => c.action === 'saveProduction'), false);
+  });
+});
+
+describe('January 2027 production and dispatch dates', () => {
+  it('config max dates reach 2027-01-31', () => {
+    assert.equal(PRODUCTION_MAX_DATE, '2027-01-31');
+    assert.equal(DISPATCH_MAX_DATE, '2027-01-31');
+    assert.ok(PRODUCTION_MIN_DATE <= '2026-12-31');
+    assert.ok(DISPATCH_MIN_DATE <= '2026-12-31');
+  });
+
+  for (const date of ['2026-12-31', '2027-01-01', '2027-01-31']) {
+    it(`production accepts ${date}`, async () => {
+      const res = await runMock('readProduction', { date }, PIN);
+      assert.equal(res.ok, true, res.error);
+      assert.equal(res.date, date);
+    });
+
+    it(`dispatch accepts ${date}`, async () => {
+      const res = await runMock('readDispatch', { date }, PIN);
+      assert.equal(res.ok, true, res.error);
+      assert.equal(res.date, date);
+    });
+  }
+
+  it('production still rejects after max (2027-02-01)', async () => {
+    const res = await runMock('readProduction', { date: '2027-02-01' }, PIN);
+    assert.equal(res.ok, false);
+    assert.match(res.error || '', /01\/02\/2027|31\/01\/2027/);
+  });
+
+  it('dispatch still rejects after max (2027-02-01)', async () => {
+    const res = await runMock('readDispatch', { date: '2027-02-01' }, PIN);
+    assert.equal(res.ok, false);
+    assert.match(res.error || '', /01\/02\/2027|31\/01\/2027/);
   });
 });
