@@ -110,6 +110,18 @@ export function onNetworkStatus(fn) {
 }
 
 function reportNetwork(ok) {
+  // "No internet" banner only when the phone is really offline — not on a lost reply while online.
+  if (!ok) {
+    try {
+      if (practiceNet() === 'offline') {
+        // practice offline hook
+      } else if (typeof globalThis !== 'undefined' && typeof globalThis.__testOnline === 'boolean') {
+        if (globalThis.__testOnline !== false) return;
+      } else if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
+        return;
+      }
+    } catch (e) {}
+  }
   networkListeners.forEach((fn) => {
     try { fn(ok); } catch (e) {}
   });
@@ -234,6 +246,13 @@ export const WRITE_ACTIONS = new Set([
 /** Override targets in automated tests only. Never used by the live app. */
 let testWriteUrl = null;
 let testFastSaveUrl = null;
+function isLocalTestHost() {
+  try {
+    const host = typeof location !== 'undefined' ? String(location.hostname || '') : '';
+    return host === 'localhost' || host === '127.0.0.1';
+  } catch (e) { return false; }
+}
+
 export function setTestWriteTargets(opts = {}) {
   if ('scriptUrl' in opts) testWriteUrl = opts.scriptUrl || null;
   if ('fastUrl' in opts) testFastSaveUrl = opts.fastUrl || null;
@@ -243,8 +262,8 @@ export function setTestWriteTargets(opts = {}) {
       else sessionStorage.removeItem('bakery.test.fastUrl');
       if (testWriteUrl) sessionStorage.setItem('bakery.test.scriptUrl', testWriteUrl);
       else sessionStorage.removeItem('bakery.test.scriptUrl');
-      // useFastSave:false = switch-off / script-only tests (do not stamp bakery.test.fast).
-      if (opts.useFastSave === false) sessionStorage.removeItem('bakery.test.fast');
+      // bakery.test.fast only on localhost — never arms the switch on the live host.
+      if (!isLocalTestHost() || opts.useFastSave === false) sessionStorage.removeItem('bakery.test.fast');
       else if (opts.useFastSave === true || testFastSaveUrl) sessionStorage.setItem('bakery.test.fast', '1');
     }
   } catch (e) {}

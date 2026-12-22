@@ -101,7 +101,7 @@ export function scriptResult(action, payload) {
     case 'saveExpense':
       return { ok: true, rows: Array.isArray(payload?.expenses) ? payload.expenses.length : 1, incomplete: [] };
     case 'saveExpenseEdit':
-      return { ok: true, rows: 1 };
+      return { ok: true, changes: Array.isArray(payload?.rows) ? payload.rows.length : 1, rows: Array.isArray(payload?.rows) ? payload.rows.length : 1 };
     case 'saveProduction':
       return { ok: true, written: ['Baguma|day'], skipped: [] };
     case 'saveDispatchCount':
@@ -144,8 +144,11 @@ export function dispatchAlreadyCountedResult(name = 'Pascal') {
   return { ok: false, error: `This day is already counted by ${name}.` };
 }
 
-/** Production success with some cells kept (sheet already had a number). */
-export function productionKeptResult(written = ['Baguma|day'], skipped = ['Baguma|night']) {
+/**
+ * Production success with some cells kept.
+ * Real script skips only cells that already hold a number — never a blank.
+ */
+export function productionKeptResult(written = ['Baguma|night'], skipped = ['Baguma|day']) {
   return { ok: true, written, skipped };
 }
 

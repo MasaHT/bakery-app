@@ -1,6 +1,7 @@
 import { DATA_MODE, WHO_QUICK_NAMES } from './config.js';
 import { malawiToday, dmy, addDays, dowOf, getPin, setPin, isValidPin, onWrongPin, onNetworkStatus, callApi, looksOffline, pruneLastReads } from './api.js';
 import { startOutbox, flushOutbox, onOutboxChange, visibleItems, dismiss, dismissFinished, retry, serverSaveOnce, stateLabel, statusLine, outboxHeading } from './outbox.js';
+// statusLine kept for screens; the Saves bar shows label+state only (full text on-screen or when that tab is closed).
 
 const WHO_STORAGE_KEY = 'bakery.who';
 const TAB_STORAGE_KEY = 'bakery.tab';
@@ -19,6 +20,8 @@ function getSavedTab() {
 }
 
 let activeTab = getSavedTab();
+/** Which tab is showing — used so the Saves bar can hide a duplicate full message when that screen is open. */
+export function getActiveTab() { return activeTab; }
 
 export function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
@@ -382,6 +385,7 @@ export function renderDayWarnings(date, shop) {
 
 async function openTab(name) {
   if (!TAB_NAMES.includes(name)) return;
+  // Re-paint the Saves bar so a refusal message moves between bar and on-screen line.
   if (!appReady()) {
     afterIdentityChange();
     return;
@@ -424,6 +428,7 @@ async function openTab(name) {
     refreshDateControls(); // v48: re-read the Malawi day before the screen is used
     if (typeof loadedScreens[name].onShow === 'function') loadedScreens[name].onShow();
   }
+  renderOutbox();
 }
 
 function initTabs() {
@@ -485,21 +490,28 @@ function renderOutbox() {
   const head = outboxHeading(items);
   bar.innerHTML = `
     <h3>${esc(head)}</h3>
-    ${items.slice().reverse().map((x) => `
+    ${items.slice().reverse().map((x) => {
+      // On the save’s own open screen the full text lives under Save. In the bar: label + state only.
+      // If that screen is not open, refusal / needs-check / check must still be readable here.
+      const problem = x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check';
+      const onOwnScreen = activeTab === x.screen;
+      let extra = '';
+      if (problem && !onOwnScreen) {
+        const full = statusLine(x);
+        const label = stateLabel(x);
+        extra = full === label ? '' : full.replace(new RegExp('^' + label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\.?\\s*'), '');
+      }
+      return `
       <div class="outbox-item st-${esc(x.state)}">
         <strong>${esc(x.label)}</strong> · <span class="ob-state">${esc(stateLabel(x))}</span>
         <small> (kept on phone ${esc(x.savedAtLabel || '')})</small>
-        ${(() => {
-          const full = statusLine(x);
-          const label = stateLabel(x);
-          const extra = full === label ? '' : full.replace(new RegExp('^' + label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\.?\\s*'), '');
-          return extra ? `<span class="ob-msg">${esc(extra)}</span>` : '';
-        })()}
+        ${extra ? `<span class="ob-msg">${esc(extra)}</span>` : ''}
         ${x.state === 'landed' || x.state === 'accepted' || x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check' ? `<div class="ob-actions">
           ${x.state === 'check' && (x.route === 'fast' || serverSaveOnce()) ? `<button type="button" data-ob-retry="${esc(x.id)}">Send again</button>` : ''}
           ${x.state === 'rejected' && x.screen === 'expenses' && Array.isArray(x.payload?.expenses) ? `<button type="button" data-ob-fix="${esc(x.id)}">Fix and resend</button>` : ''}
           <button type="button" data-ob-ok="${esc(x.id)}">OK</button></div>` : ''}
-      </div>`).join('')}
+      </div>`;
+    }).join('')}
     ${landed > 1 ? '<div class="ob-actions"><button type="button" data-ob-clear="1">Clear finished</button></div>' : ''}`;
   bar.hidden = false;
   bar.querySelectorAll('[data-ob-ok]').forEach((b) => b.addEventListener('click', () => dismiss(b.getAttribute('data-ob-ok'))));

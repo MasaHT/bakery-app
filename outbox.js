@@ -11,7 +11,8 @@ const NO_SAVE_ONCE_KEY = 'bakery.server.noSaveOnce';
 const listeners = new Set();
 /** Still not confirmed in the sheet — keep yellow "on this phone" overlays. */
 const PENDING_SHEET = ['waiting', 'sending', 'accepted', 'check', 'needs_check'];
-const BLOCKING = ['waiting', 'sending', 'accepted'];
+/** Still not confirmed in the sheet — a later same-day save must wait. */
+const BLOCKING = ['waiting', 'sending', 'accepted', 'check', 'needs_check'];
 const UNKNOWN_BEFORE_CHECK = 3;
 
 export const TEXT = {
@@ -53,6 +54,8 @@ export function statusLine(item) {
   const bare = label.replace(/\.$/, '');
   if (msg === label || msg === bare) return msg;
   if (msg.toLowerCase().startsWith(bare.toLowerCase())) return msg;
+  // Full outcome lines (Not all saved / Not saved) stand alone — do not prefix "Saved."
+  if (/^Not all saved\b|^Not saved:/i.test(msg)) return msg;
   return `${label}. ${msg}`;
 }
 
@@ -203,12 +206,12 @@ export function reasonText(reason) {
   if (!r) return 'The sheet did not accept it.';
   // Match today's Sent back All refusal note (mock / Apps Script wording).
   if (/stock_left_not_zero|Stock left is already/i.test(r)) {
-    return 'All not saved: Stock left is already in the sheet. Use Replace this day.';
+    return 'Not all saved. Sent back All was not saved: Stock left is already in the sheet. Tick Replace this day and save again.';
   }
   if (/expense_ledger_full/i.test(r)) return 'Expense list is full.';
   if (/already_counted|already counted/i.test(r)) return 'Already counted.';
   if (/already_recorded|already recorded/i.test(r)) {
-    return 'Those numbers are already recorded. Tick Replace this day to overwrite.';
+    return 'Not saved: these numbers are already in the sheet. Refresh, or tick Replace this day.';
   }
   if (/tab_missing|no_tab_for_month|no wholesale tab/i.test(r)) return 'Month tab is missing.';
   if (/needs_check/i.test(r)) return ''; // label already says "Ask Masa to check"
@@ -216,40 +219,133 @@ export function reasonText(reason) {
   return dmyText(r);
 }
 
-// ---- What the sheet said, in plain words (unchanged; also used for fast-save `result`) ----
+function fieldLabel(field) {
+  if (field === 'sentBack') return 'Sent back';
+  if (field === 'cash') return 'Cash';
+  if (field === 'paidAmount') return 'Paid today';
+  if (field === 'balance') return 'Balance';
+  return field ? String(field) : '';
+}
+
+/** Plain product / field names for skipped wholesale cells — never sheet cell codes. */
+function keptWholesale(res) {
+  const wh = res?.wholesale || res?.entry?.wholesale || {};
+  return (wh.skipped || []).map((s) => {
+    if (s && typeof s === 'object') {
+      if (s.field === 'sentBack') return 'Sent back';
+      if (s.product) return `${s.product}${s.section ? ' (' + s.section + ')' : ''}`;
+      if (s.field) return fieldLabel(s.field);
+    }
+    const t = String(s || '');
+    if (/^sentBack$/i.test(t)) return 'Sent back';
+    return t;
+  });
+}
+
+/** Map production skipped tokens to product Day/Night when the payload still has those rows. */
+function productionSkippedPlain(it, skipped) {
+  const tokens = (skipped || []).map(String);
+  const named = [];
+  const items = [...(it.payload?.items || []), ...(it.payload?.inputs || [])];
+  tokens.forEach((tok) => {
+    const m = /^(.*?)[|\s]+(day|night)$/i.exec(tok.trim());
+    if (m) {
+      named.push(`${m[1].trim()} ${/^day$/i.test(m[2]) ? 'Day' : 'Night'}`);
+      return;
+    }
+    // Sheet cell codes (AP409…) — only name them when exactly one typed cell matches and we can be sure.
+    const hits = [];
+    items.forEach((q) => {
+      ['day', 'night'].forEach((s) => {
+        if (q[s] === '' || q[s] == null) return;
+        hits.push(`${q.name} ${s === 'day' ? 'Day' : 'Night'}`);
+      });
+    });
+    if (hits.length === 1) named.push(hits[0]);
+  });
+  return named;
+}
+
+function sentBackAllMessage(wh) {
+  const notes = wh.notes || [];
+  const stock = notes.find((n) => /Stock left is already/i.test(String(n || '')));
+  if (!stock) return '';
+  // Keep the real product name(s) from the script note; drop the old "Use Replace…" ending.
+  const m = /Stock left is already in the sheet for ([^.]+)\./i.exec(String(stock));
+  const products = m ? m[1].trim() : '';
+  const core = products
+    ? `Sent back All was not saved: Stock left is already in the sheet for ${products}. Tick Replace this day and save again.`
+    : 'Sent back All was not saved: Stock left is already in the sheet. Tick Replace this day and save again.';
+  const n = (wh.written || []).length;
+  if (n > 0) return `${n} item${n === 1 ? '' : 's'} saved. Not all saved. ${core}`;
+  return `Not all saved. ${core}`;
+}
+
+function formatProductionKept(lines) {
+  if (!lines.length) return '';
+  const already = lines.filter((x) => x.kind === 'already');
+  const blank = lines.filter((x) => x.kind === 'blank');
+  const parts = [];
+  if (already.length) {
+    const body = already.map((x) => `${x.label} already has ${x.sheet} in the sheet (you typed ${x.typed})`).join('; ');
+    parts.push(`${already.length} number${already.length === 1 ? '' : 's'} not saved: ${body}.`);
+  }
+  blank.forEach((x) => {
+    parts.push(`${x.label} was not saved (you typed ${x.typed}). Enter it again.`);
+  });
+  return parts.join(' ');
+}
+
+// ---- What the sheet said, in plain words (also used for fast-save `result`) ----
 function summarize(it, res) {
   if (!res || !res.ok) {
     if (it.action === 'saveEntryWithHandovers' && res && res.entry && res.entry.ok) {
       return { state: 'landed', message: `Entry reached the sheet, but handovers did not save (${dmyText(res.handovers?.error || 'error')}). Enter the handover again.`, kept: keptWholesale(res) };
     }
+    if (it.action === 'saveProduction') {
+      const raw = Array.isArray(res?.skipped) ? res.skipped : [];
+      const named = productionSkippedPlain(it, raw);
+      let msg = 'Not saved: these numbers are already in the sheet. Refresh, or tick Replace this day.';
+      if (named.length) msg += ` (${named.join(', ')})`;
+      return { state: 'rejected', message: msg, kept: named.length ? named : raw.map(String) };
+    }
     const kept = Array.isArray(res?.skipped) ? res.skipped.map(String) : [];
-    let msg = dmyText(res?.error || 'The sheet did not accept it.');
-    if (kept.length) msg += ` Kept the sheet's numbers: ${kept.join(', ')}.`;
-    return { state: 'rejected', message: msg, kept };
+    return { state: 'rejected', message: dmyText(res?.error || 'The sheet did not accept it.'), kept };
   }
   switch (it.action) {
     case 'saveProduction': {
       const kept = (res.skipped || []).map(String);
-      return {
-        state: 'landed',
-        message: `${(res.written || []).length} number(s) saved for ${dmy(it.date)}.` + (kept.length ? ` ${kept.length} kept: the sheet already had a number (${kept.join(', ')}).` : ''),
-        kept
-      };
+      const nWrite = (res.written || []).length;
+      let message = nWrite ? `${nWrite} number(s) saved for ${dmy(it.date)}.` : `Nothing new saved for ${dmy(it.date)}.`;
+      // Kept lines are filled in after a sheet re-read (productionKeptNames) when possible.
+      if (kept.length) message += ` ${kept.length} number${kept.length === 1 ? '' : 's'} not saved.`;
+      return { state: 'landed', message, kept };
     }
     case 'saveDispatchCount':
       return { state: 'landed', message: `${res.type === 'correction' ? 'Correction saved' : 'Count saved'} for ${dmy(res.date || it.date)} by ${res.name || it.meta.who || ''}.`, kept: [] };
     case 'saveExpense':
       return { state: 'landed', message: `${res.rows} expense row(s) saved for ${dmy(it.date)}.` + ((res.incomplete || []).length ? ` ${(res.incomplete || []).length} need an Amount or Paid from.` : ''), kept: [] };
+    case 'saveExpenseEdit': {
+      const n = res.changes != null ? res.changes : res.rows;
+      return { state: 'landed', message: `Saved ${n} change(s) for ${dmy(it.date)}.`, kept: [] };
+    }
     case 'saveEntryWithHandovers':
     case 'saveStJohnEntry': {
-      const kept = keptWholesale(res);
       const wh = res.wholesale || {};
-      const parts = [`${(wh.written || []).length} item(s) saved for ${dmy(it.date)}`];
+      const sentBackNote = sentBackAllMessage(wh);
+      if (sentBackNote) {
+        return { state: 'landed', message: sentBackNote, kept: keptWholesale(res) };
+      }
+      const kept = keptWholesale(res);
+      const parts = [];
+      const nWrite = (wh.written || []).length;
+      if (nWrite) parts.push(`${nWrite} item(s) saved for ${dmy(it.date)}`);
       const ho = res.handovers || {};
       if ((ho.saved || []).length) parts.push(`${ho.saved.length} handover(s) logged`);
       if ((ho.alreadySaved || []).length) parts.push(`${ho.alreadySaved.length} handover(s) already logged`);
       if (kept.length) parts.push(`${kept.length} kept: the sheet already had a number (${kept.slice(0, 8).join(', ')})`);
       (wh.notes || []).forEach((n) => parts.push(dmyText(n)));
+      if (!parts.length) parts.push(`Saved for ${dmy(it.date)}`);
       return { state: 'landed', message: parts.join(' · ') + '.', kept };
     }
     default:
@@ -257,22 +353,27 @@ function summarize(it, res) {
   }
 }
 
-function keptWholesale(res) {
-  const wh = res?.wholesale || res?.entry?.wholesale || {};
-  return (wh.skipped || []).map((s) => (s && (s.product || s.field)) ? `${s.product || s.field}${s.section ? ' (' + s.section + ')' : ''}` : String(s));
+async function applyProductionKeptMessage(it, sum) {
+  if (!(it.action === 'saveProduction' && sum.kept && sum.kept.length && sum.state === 'landed')) return sum;
+  const lines = await productionKeptNames(it, sum.kept);
+  if (lines.length) {
+    const keptText = formatProductionKept(lines);
+    const nWrite = (sum.message.match(/^(\d+) number/) || [])[1];
+    const prefix = nWrite
+      ? `${nWrite} number(s) saved for ${dmy(it.date)}. `
+      : '';
+    sum.message = prefix + keptText;
+    sum.kept = lines.map((x) => x.label);
+    sum.keptNames = sum.kept;
+  }
+  return sum;
 }
 
 async function messageFromFast(it, entry) {
   const hasResult = entry && Object.prototype.hasOwnProperty.call(entry, 'result') && entry.result != null;
   if (hasResult) {
-    const sum = summarize(it, entry.result);
-    if (it.action === 'saveProduction' && sum.kept && sum.kept.length && sum.state === 'landed') {
-      const names = await productionKeptNames(it);
-      if (names.length) {
-        sum.message = sum.message.replace(sum.kept.join(', '), names.join('; '));
-        sum.kept = names;
-      }
-    }
+    let sum = summarize(it, entry.result);
+    sum = await applyProductionKeptMessage(it, sum);
     // Sync status wins for terminal outcome; wording still comes from summarize / result.
     if (entry.sync === 'refused') {
       return { message: sum.message || reasonText(entry.reason), kept: sum.kept || [] };
@@ -385,9 +486,14 @@ async function applyFastEntry(it, entry) {
   });
 }
 
-function pollDelay(it, first) {
+/**
+ * Status poll spacing for accepted (pending) fast saves.
+ * First follow at 3s, then 6s / 12s / 24s / 30s cap — often enough that a server
+ * restart of entries pending 3+ minutes is seen on a later /api/status (no /api/retry).
+ */
+export function pollDelay(it, first) {
   const n = first ? 0 : (it.pollTries || it.unknownTries || 0);
-  return Math.min(3000 * Math.pow(2, n), 60000);
+  return Math.min(3000 * Math.pow(2, n), 30000);
 }
 
 // ---- Sheet busy (save-fix) ----
@@ -494,11 +600,8 @@ async function runFlush(opts) {
         if (res && res.checkSheet) { update(it.id, { state: 'check', message: dmyText(res.error || 'Check the sheet before saving again.') }); continue; }
         if (res && res.saveOnce) { try { localStorage.removeItem(NO_SAVE_ONCE_KEY); } catch (e) {} }
         else if (res && res.ok === true) { try { localStorage.setItem(NO_SAVE_ONCE_KEY, '1'); } catch (e) {} }
-        const sum = summarize(it, res);
-        if (it.action === 'saveProduction' && sum.kept.length) {
-          sum.keptNames = await productionKeptNames(it);
-          if (sum.keptNames.length) sum.message = sum.message.replace(sum.kept.join(', '), sum.keptNames.join('; '));
-        }
+        let sum = summarize(it, res);
+        sum = await applyProductionKeptMessage(it, sum);
         update(it.id, { state: sum.state, message: sum.message, kept: sum.keptNames || sum.kept, landedAt: malawiNowLabel(), duplicate: !!res.duplicate });
         backoffMs = 0;
         nextTry = 0;
@@ -587,8 +690,9 @@ function schedulePoll() {
   }, delay);
 }
 
+/** After a lost reply / soft failure: first retry in 3s (same save id), then double up to 5 min. */
 function scheduleBackoff() {
-  backoffMs = Math.min(backoffMs ? backoffMs * 2 : 15000, 5 * 60000);
+  backoffMs = Math.min(backoffMs ? backoffMs * 2 : 3000, 5 * 60000);
   nextTry = Date.now() + backoffMs;
   registerSync();
 }
@@ -605,19 +709,41 @@ export function registerSync() {
   } catch (e) {}
 }
 
-/** Production kept cells come back as sheet cells (e.g. AP5). Name them by comparing with a fresh read. */
-async function productionKeptNames(it) {
+function skippedShiftKeys(skipped) {
+  const keys = new Set();
+  (skipped || []).forEach((tok) => {
+    const t = String(tok || '').trim();
+    const m = /^(.*?)[|\s]+(day|night)$/i.exec(t);
+    if (m) keys.add(`${m[1].trim().toLowerCase()}|${m[2].toLowerCase()}`);
+  });
+  return keys;
+}
+
+/**
+ * Production kept cells: compare the typed payload with a fresh sheet read.
+ * Only cells listed in `skipped` (script skips cells that already hold a number).
+ * Returns { kind, label, sheet, typed } for plain staff wording (no cell codes).
+ */
+async function productionKeptNames(it, skipped) {
   try {
     const data = await callApi('readProduction', { date: it.date }, { isWrite: false });
     if (!data || !data.ok) return [];
+    const want = skippedShiftKeys(skipped);
     const out = [];
     const check = (list, rows) => (list || []).forEach((q) => {
       const r = (rows || []).find((x) => x.name === q.name);
       if (!r) return;
       ['day', 'night'].forEach((s) => {
         if (q[s] === '' || q[s] == null) return;
+        if (want.size && !want.has(`${String(q.name).toLowerCase()}|${s}`)) return;
         const sheet = r[s] == null || r[s] === '' ? null : Number(r[s]);
-        if (sheet !== Number(q[s])) out.push(`${q.name} ${s === 'day' ? 'Day' : 'Night'}: sheet has ${sheet == null ? 'blank' : sheet}, you typed ${q[s]}`);
+        if (sheet === Number(q[s])) return;
+        out.push({
+          kind: sheet == null ? 'blank' : 'already',
+          label: `${q.name} ${s === 'day' ? 'Day' : 'Night'}`,
+          sheet,
+          typed: q[s]
+        });
       });
     });
     check(it.payload.items, data.rows);

@@ -579,7 +579,7 @@ function practiceHandovers(date) {
 
 // ---- Practice save-once ledger (same idea as Apps Script v47): one saveId is applied once ----
 const SAVE_ONCE_KEY = 'bakery.mock.saveOnce';
-const WRITE_ACTIONS = ['saveEntryWithHandovers', 'saveStJohnEntry', 'saveExpense', 'saveProduction', 'saveDispatchCount'];
+const WRITE_ACTIONS = ['saveEntryWithHandovers', 'saveStJohnEntry', 'saveExpense', 'saveExpenseEdit', 'saveProduction', 'saveDispatchCount'];
 function ledger() { try { return JSON.parse(localStorage.getItem(SAVE_ONCE_KEY) || '{}'); } catch (e) { return {}; } }
 function putLedger(l) { try { localStorage.setItem(SAVE_ONCE_KEY, JSON.stringify(l)); } catch (e) {} }
 export const mockStats = { applied: 0, replayed: 0 };

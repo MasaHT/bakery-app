@@ -10,10 +10,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createScriptFake, createFastFake, closeServer, expenseInvalidRowsResult } from './fakes.mjs';
+import { resolveShotDir } from './shot-dir.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
-const outDir = '/opt/cursor/artifacts';
+const outDir = resolveShotDir();
 const PIN = '123456';
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -190,6 +191,65 @@ describe('E2E phone screens (fast-save)', () => {
     assert.ok(fastFake.state.statusCalls.length >= 1);
   });
 
+  it('expense edit queues through fast-save (not callApi)', async () => {
+    await openExpenses();
+    const date = await page.locator('#exp-date').inputValue();
+    // Seed the practice sheet (fast-save does not write the mock ledger).
+    await page.evaluate(async ({ date }) => {
+      const mock = await import('./mock.js');
+      const sheet = mock.practiceSheet();
+      const label = 'Bakery: Fuel';
+      const amt = 1500;
+      sheet.expenses[date] = [{
+        shop: 'Town',
+        row: 18,
+        labelCell: 'T18',
+        amountCell: 'Tamt18',
+        label,
+        amount: amt,
+        category: 'Fuel',
+        name: '',
+        use: 'Bakery',
+        tagged: true,
+        editable: true,
+        sig: JSON.stringify([label, amt, '', ''])
+      }];
+    }, { date });
+
+    await page.click('#exp-edit-btn');
+    await page.locator('#exp-edit-panel:not([hidden])').waitFor({ state: 'visible', timeout: 8000 });
+    const amt = page.locator('#exp-edit-rows input[data-edit="amount"]').first();
+    await amt.waitFor({ state: 'visible', timeout: 8000 });
+    await amt.fill('1750');
+    await page.fill('#exp-edit-who', 'Pascal');
+    await page.click('#exp-edit-next'); // Review
+    await page.click('#exp-edit-next'); // Confirm & overwrite → queues
+    await waitOutbox((list) => list.some((x) => x.action === 'saveExpenseEdit' && (x.state === 'accepted' || x.state === 'landed')));
+    assert.ok(fastFake.state.calls.some((c) => c.action === 'saveExpenseEdit'));
+    assert.equal(scriptFake.state.calls.filter((c) => c.action === 'saveExpenseEdit').length, 0);
+    await waitOutbox((list) => list.some((x) => x.action === 'saveExpenseEdit' && x.state === 'landed'));
+    assert.match(await page.locator('#exp-status').innerText(), /Saved .+ change|change\(s\) for|Reached the sheet/i);
+    await shot('e2e_expense_edit_saved.png');
+  });
+
+  it('lost reply while online does not show No internet banner', async () => {
+    fastFake.state.autoSyncMs = -1;
+    fastFake.state.dropReply = true;
+    await openExpenses();
+    await fillOneExpense();
+    await page.evaluate(() => { globalThis.__testOnline = true; });
+    await page.click('#exp-save-btn');
+    await page.waitForTimeout(200);
+    await page.evaluate(async () => {
+      const o = await import('./outbox.js');
+      await o.flushOutbox({ force: true });
+    });
+    await page.waitForTimeout(100);
+    const bannerHidden = await page.locator('#offline-banner').evaluate((el) => el.hidden);
+    assert.equal(bannerHidden, true, 'No internet banner must stay hidden while online after a lost reply');
+    fastFake.state.dropReply = false;
+  });
+
   it('expenses: refused → Fix and resend → synced', async () => {
     fastFake.state.autoSyncMs = -1;
     await openExpenses();
@@ -315,7 +375,7 @@ describe('E2E phone screens (fast-save)', () => {
 
   it('SW cache bump: waiting save still sends after update', async () => {
     const realSw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
-    const oldSw = realSw.replace(/jumlop-bakery-shell-v25/g, 'jumlop-bakery-shell-v24-e2e');
+    const oldSw = realSw.replace(/jumlop-bakery-shell-v26/g, 'jumlop-bakery-shell-v25-e2e');
     swOverride = oldSw;
 
     await page.goto(`${appUrl}/?mock=1`, { waitUntil: 'networkidle' });

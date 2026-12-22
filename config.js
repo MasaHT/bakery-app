@@ -27,9 +27,11 @@ export function setUseFastSave(on) { USE_FAST_SAVE = !!on; }
 export const FAST_SAVE_URL = 'https://jumlop-bakery.apps.grok.bot';
 
 // Local automated tests only: sessionStorage bakery.test.fast=1 turns the switch on for this tab
-// (survives reload). Never set in production.
+// (survives reload). Only on localhost / 127.0.0.1 — ignored on the live GitHub Pages host.
 try {
-  if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('bakery.test.fast') === '1') {
+  const host = typeof location !== 'undefined' ? String(location.hostname || '') : '';
+  const local = host === 'localhost' || host === '127.0.0.1';
+  if (local && typeof sessionStorage !== 'undefined' && sessionStorage.getItem('bakery.test.fast') === '1') {
     USE_FAST_SAVE = true;
   }
 } catch (e) {}

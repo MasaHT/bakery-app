@@ -37,7 +37,8 @@ import {
   stateLabel,
   currentRoute,
   outboxHeading,
-  blockedByEarlier
+  blockedByEarlier,
+  pollDelay
 } from '../outbox.js';
 
 const PIN = '123456';
@@ -174,16 +175,28 @@ describe('fast-save statuses', () => {
     assert.ok(fastFake.state.statusCalls.some((c) => (c.entry_ids || []).length >= 1));
   });
 
-  it('wholesale refused uses today’s Sent back All wording', async () => {
+  it('wholesale Sent back All (ok:true note) uses Not all saved wording', async () => {
     setUseFastSave(true);
-    fastFake.state.forceSync = 'refused';
-    fastFake.state.forceReason = 'stock_left_not_zero';
+    fastFake.state.forceSync = 'synced';
     fastFake.state.forceResult = sentBackAllRefusedResult(['Baguma']);
     const item = queueSave(payloads().saveEntryWithHandovers);
-    await settle((list) => list.some((x) => x.id === item.id && x.state === 'rejected'));
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'landed'));
     const it = getItem(item.id);
-    assert.match(it.message, /All not saved: Stock left is already in the sheet/);
-    assert.match(it.message, /Replace this day/);
+    assert.match(it.message, /^Not all saved\. Sent back All was not saved: Stock left is already in the sheet for Baguma/);
+    assert.match(it.message, /Tick Replace this day and save again/);
+    assert.doesNotMatch(it.message, /sentBack/);
+    assert.doesNotMatch(it.message, /1 kept:/);
+  });
+
+  it('wholesale Sent back All with some items saved prefixes the count', async () => {
+    setUseFastSave(true);
+    const result = sentBackAllRefusedResult(['Baguma']);
+    result.wholesale.written = ['Obama'];
+    fastFake.state.forceSync = 'synced';
+    fastFake.state.forceResult = result;
+    const item = queueSave(payloads().saveEntryWithHandovers);
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'landed'));
+    assert.match(getItem(item.id).message, /^1 item saved\. Not all saved\. Sent back All was not saved/);
   });
 
   it('expense refused uses Invalid expense rows wording', async () => {
@@ -196,13 +209,18 @@ describe('fast-save statuses', () => {
     assert.match(getItem(item.id).message, /Invalid expense rows: 1 \(positive amount\)/);
   });
 
-  it('production refused uses already-recorded wording', async () => {
+  it('production refused uses Not saved already-in-sheet wording', async () => {
     setUseFastSave(true);
     fastFake.state.forceSync = 'refused';
-    fastFake.state.forceResult = productionAlreadyRecordedResult();
+    fastFake.state.forceResult = productionAlreadyRecordedResult(['Baguma|day']);
     const item = queueSave(payloads().saveProduction);
     await settle((list) => list.some((x) => x.id === item.id && x.state === 'rejected'));
-    assert.match(getItem(item.id).message, /Those numbers are already recorded/);
+    const msg = getItem(item.id).message;
+    assert.match(msg, /Not saved: these numbers are already in the sheet/);
+    assert.match(msg, /Refresh, or tick Replace this day/);
+    assert.match(msg, /Baguma Day/);
+    assert.doesNotMatch(msg, /Kept the sheet/);
+    assert.doesNotMatch(msg, /AP\d+/);
   });
 
   it('dispatch refused uses already-counted wording', async () => {
@@ -214,6 +232,17 @@ describe('fast-save statuses', () => {
     assert.match(getItem(item.id).message, /already counted by Pascal/);
   });
 
+  it('expense edit goes through outbox + fast-save with one entry id', async () => {
+    setUseFastSave(true);
+    fastFake.state.autoSyncMs = 20;
+    const item = queueSave(payloads().saveExpenseEdit);
+    assert.equal(item.route, 'fast');
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'landed'));
+    assert.ok(fastFake.state.calls.some((c) => c.action === 'saveExpenseEdit' && c.entry_id === item.id));
+    assert.ok(fastFake.state.statusCalls.length >= 1);
+    assert.match(getItem(item.id).message, /Saved 1 change\(s\)/);
+  });
+
   it('refused without result falls back to Sent back wording for stock_left', async () => {
     setUseFastSave(true);
     fastFake.state.omitResult = true;
@@ -221,7 +250,7 @@ describe('fast-save statuses', () => {
     fastFake.state.forceReason = 'stock_left_not_zero';
     const item = queueSave(payloads().saveEntryWithHandovers);
     await settle((list) => list.some((x) => x.id === item.id && x.state === 'rejected'));
-    assert.match(getItem(item.id).message, /All not saved: Stock left is already in the sheet/);
+    assert.match(getItem(item.id).message, /Not all saved\. Sent back All was not saved/);
   });
 
   it('needs_check says Ask Masa once and never resends by itself', async () => {
@@ -263,7 +292,7 @@ describe('OK on accepted keeps following', () => {
     const it = getItem(item.id);
     assert.equal(it.muted, false);
     assert.equal(visibleItems().some((x) => x.id === item.id), true);
-    assert.match(it.message, /All not saved/);
+    assert.match(it.message, /Not all saved/);
   });
 
   it('survives clear+reload of outbox storage shape (reopen)', async () => {
@@ -364,6 +393,20 @@ describe('lost reply', () => {
     await settle((list) => list.some((x) => x.id === item.id && x.state === 'landed'), 6000);
     assert.equal(fastFake.state.entries.size, 1);
   });
+
+  it('lost reply while online does not report network offline', async () => {
+    const { onNetworkStatus } = await import('../api.js');
+    setUseFastSave(true);
+    setOnline(true);
+    const seen = [];
+    onNetworkStatus((ok) => seen.push(ok));
+    fastFake.state.dropReply = true;
+    queueSave(payloads().saveExpense);
+    await flushOutbox({ force: true });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(seen.includes(false), false, 'must not flip the No internet banner while online');
+    fastFake.state.dropReply = false;
+  });
 });
 
 describe('wrong PIN and lockout', () => {
@@ -457,7 +500,18 @@ describe('heading and reason text', () => {
   });
 
   it('maps stock_left reason to Sent back All wording', () => {
-    assert.match(reasonText('stock_left_not_zero'), /All not saved: Stock left is already in the sheet/);
+    assert.match(reasonText('stock_left_not_zero'), /Not all saved\. Sent back All was not saved/);
+    assert.match(reasonText('already_recorded'), /Not saved: these numbers are already in the sheet/);
+  });
+
+  it('pollDelay caps at 30s so pending entries keep getting /api/status', () => {
+    assert.equal(pollDelay({}, true), 3000);
+    assert.equal(pollDelay({ pollTries: 0 }, false), 3000);
+    assert.equal(pollDelay({ pollTries: 1 }, false), 6000);
+    assert.equal(pollDelay({ pollTries: 2 }, false), 12000);
+    assert.equal(pollDelay({ pollTries: 3 }, false), 24000);
+    assert.equal(pollDelay({ pollTries: 4 }, false), 30000);
+    assert.equal(pollDelay({ pollTries: 10 }, false), 30000);
   });
 
   it('statusLine never repeats Ask Masa', () => {

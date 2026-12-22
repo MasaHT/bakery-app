@@ -7,9 +7,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
+import { resolveShotDir } from './shot-dir.mjs';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
-const outDir = '/opt/cursor/artifacts';
+const outDir = resolveShotDir();
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',

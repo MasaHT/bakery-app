@@ -19,10 +19,11 @@ import {
   productionKeptResult,
   dispatchAlreadyCountedResult
 } from './fakes.mjs';
+import { resolveShotDir } from './shot-dir.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
-const outDir = '/opt/cursor/artifacts';
+const outDir = resolveShotDir();
 const PIN = '123456';
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -247,7 +248,7 @@ describe('E2E Wholesale (fast-save)', () => {
     assert.ok(fastFake.state.calls.some((c) => c.action === 'saveStJohnEntry'));
   });
 
-  it('Town: Sent back All refused → Replace this day → resend', async () => {
+  it('Town: Sent back All note → Not all saved wording → Replace this day', async () => {
     fastFake.state.autoSyncMs = -1;
     await openWholesale('Town');
     await fillWholesaleTownLike({ cash: false });
@@ -257,15 +258,21 @@ describe('E2E Wholesale (fast-save)', () => {
     const items = await waitOutbox((list) => list.some((x) => x.screen === 'wholesale' && x.state === 'accepted'));
     const id = items.find((x) => x.screen === 'wholesale' && x.state === 'accepted').id;
     const row = fastFake.state.entries.get(id);
-    row.sync = 'refused';
-    row.reason = 'stock_left_not_zero';
+    // Real script: ok:true with sentBack skipped + Stock left note → synced, not a hard refuse.
+    row.sync = 'synced';
     row.result = sentBackAllRefusedResult(['Baguma']);
-    await waitOutbox((list) => list.some((x) => x.id === id && x.state === 'rejected'));
-    await page.waitForSelector('#ws-form-err.show', { timeout: 5000 });
-    const errText = await page.locator('#ws-form-err').innerText();
-    assert.match(errText, /All not saved: Stock left is already in the sheet/);
+    await waitOutbox((list) => list.some((x) => x.id === id && x.state === 'landed'));
+    await page.waitForSelector('#ws-wh-summary.show', { timeout: 5000 });
+    const summary = await page.locator('#ws-wh-summary').innerText();
+    assert.match(summary, /Not all saved\. Sent back All was not saved: Stock left is already in the sheet for Baguma/);
+    assert.match(summary, /Tick Replace this day and save again/);
+    assert.doesNotMatch(summary, /sentBack/);
     assert.equal(await page.locator('#ws-saved.show').count(), 0);
-    assert.equal(await page.locator('#ws-wh-summary.show').count(), 0);
+    assert.equal(await page.locator('#ws-form-err.show').count(), 0);
+    // Own screen open: bar shows label+state only (no duplicate full message).
+    const barText = await page.locator('.outbox-item').first().innerText();
+    assert.match(barText, /Saved|Reached the sheet/);
+    assert.doesNotMatch(barText, /Stock left is already/);
     await shot('e2e_wholesale_town_refused.png');
 
     // Fix path for wholesale: Replace this day, then save again.
@@ -298,20 +305,27 @@ describe('E2E Production + Dispatch (fast-save)', () => {
   it('Production: save with kept numbers', async () => {
     fastFake.state.autoSyncMs = -1;
     await openProduction();
-    const day = page.locator('#pr-rows input[data-product][data-shift="day"]:not([disabled])').first();
+    const date = await page.locator('#pr-date').inputValue();
+    const day = page.locator('#pr-rows input[data-product="Baguma"][data-shift="day"]:not([disabled])');
     await day.waitFor({ state: 'visible', timeout: 10000 });
     await day.fill('7');
-    const night = page.locator('#pr-rows input[data-product][data-shift="night"]:not([disabled])').first();
+    const night = page.locator('#pr-rows input[data-product="Baguma"][data-shift="night"]:not([disabled])');
     if (await night.count()) await night.fill('4');
     await page.locator('#pr-save').click();
     const items = await waitOutbox((list) => list.some((x) => x.screen === 'production' && x.state === 'accepted'));
     const id = items.find((x) => x.screen === 'production').id;
+    // Sheet already held Day=300 (only cells with a number are skipped — not blanks).
+    await page.evaluate(async ({ date }) => {
+      const mock = await import('./mock.js');
+      mock.practiceOtherPhone('production', date, { 'Baguma|day': 300 });
+    }, { date });
     const row = fastFake.state.entries.get(id);
     row.sync = 'synced';
-    row.result = productionKeptResult(['Baguma|day'], ['Baguma|night']);
+    row.result = productionKeptResult(['Baguma|night'], ['Baguma|day']);
     await waitOutbox((list) => list.some((x) => x.id === id && x.state === 'landed'));
     const msg = await page.locator('#pr-save-msg').innerText();
-    assert.match(msg, /kept|Saved|number/i);
+    assert.match(msg, /1 number not saved: Baguma Day already has 300 in the sheet \(you typed 7\)/);
+    assert.doesNotMatch(msg, /AP\d+/);
     assert.equal(await page.locator('#pr-save-err.show').count(), 0);
     await shot('e2e_production_kept.png');
   });
@@ -327,11 +341,15 @@ describe('E2E Production + Dispatch (fast-save)', () => {
     const id = items.find((x) => x.screen === 'production').id;
     const row = fastFake.state.entries.get(id);
     row.sync = 'refused';
-    row.result = productionAlreadyRecordedResult();
+    row.result = productionAlreadyRecordedResult(['Baguma|day']);
     await waitOutbox((list) => list.some((x) => x.id === id && x.state === 'rejected'));
     await page.waitForSelector('#pr-save-err.show', { timeout: 5000 });
-    assert.match(await page.locator('#pr-save-err').innerText(), /already recorded|Did not save/i);
+    const err = await page.locator('#pr-save-err').innerText();
+    assert.match(err, /Not saved: these numbers are already in the sheet/);
+    assert.match(err, /Refresh, or tick Replace this day/);
+    assert.doesNotMatch(err, /Kept the sheet/);
     assert.equal(await page.locator('#pr-save-msg.show').count(), 0);
+    await shot('e2e_production_refused.png');
   });
 
   it('Dispatch count: save → Saved; refused already counted', async () => {
@@ -372,6 +390,27 @@ describe('E2E Production + Dispatch (fast-save)', () => {
     const pending = await page.locator('#panel-production .is-pending-cell, #panel-production .pending-tag').count();
     const outbox = await page.locator('.outbox-item').count();
     assert.ok(pending > 0 || outbox > 0, 'pending save still visible after re-read');
+  });
+});
+
+describe('E2E bar message when screen closed (item 8)', () => {
+  beforeEach(async () => { await wireFastSave(); });
+
+  it('refusal message stays in the bar when that screen is not open', async () => {
+    fastFake.state.forceSync = 'refused';
+    fastFake.state.forceResult = productionAlreadyRecordedResult(['Baguma|day']);
+    await openProduction();
+    const day = page.locator('#pr-rows input[data-product][data-shift="day"]:not([disabled])').first();
+    await day.waitFor({ state: 'visible', timeout: 8000 });
+    await day.fill('5');
+    await page.locator('#pr-save').click();
+    await waitOutbox((list) => list.some((x) => x.screen === 'production' && x.state === 'rejected'));
+    // Leave Production so the full message must be readable from the Saves bar.
+    await page.click('#tab-wholesale');
+    await page.locator('#panel-wholesale').waitFor({ state: 'visible', timeout: 5000 });
+    const bar = await page.locator('.outbox-item.st-rejected').innerText();
+    assert.match(bar, /Not saved: these numbers are already in the sheet/);
+    await shot('e2e_bar_message_other_tab.png');
   });
 });
 
