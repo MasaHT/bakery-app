@@ -237,11 +237,35 @@ let testFastSaveUrl = null;
 export function setTestWriteTargets(opts = {}) {
   testWriteUrl = opts.scriptUrl == null ? testWriteUrl : opts.scriptUrl;
   testFastSaveUrl = opts.fastUrl == null ? testFastSaveUrl : opts.fastUrl;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      if (testFastSaveUrl) sessionStorage.setItem('bakery.test.fastUrl', testFastSaveUrl);
+      if (testWriteUrl) sessionStorage.setItem('bakery.test.scriptUrl', testWriteUrl);
+      sessionStorage.setItem('bakery.test.fast', '1');
+    }
+  } catch (e) {}
 }
 export function clearTestWriteTargets() {
   testWriteUrl = null;
   testFastSaveUrl = null;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem('bakery.test.fastUrl');
+      sessionStorage.removeItem('bakery.test.scriptUrl');
+      sessionStorage.removeItem('bakery.test.fast');
+    }
+  } catch (e) {}
 }
+
+// Restore test targets after reload (same tab). Ignored when unset.
+try {
+  if (typeof sessionStorage !== 'undefined') {
+    const f = sessionStorage.getItem('bakery.test.fastUrl');
+    const s = sessionStorage.getItem('bakery.test.scriptUrl');
+    if (f) testFastSaveUrl = f;
+    if (s) testWriteUrl = s;
+  }
+} catch (e) {}
 
 function scriptWriteUrl() {
   return testWriteUrl || API_URL;
@@ -261,14 +285,63 @@ export async function callWrite(action, payload = {}, opts = {}) {
   return callApi(action, payload, { ...opts, isWrite: true });
 }
 
-/** POST /api/save on the fast-save server. Same entry_id again returns status and never double-saves. */
-export async function callFastSave(action, payload = {}, opts = {}) {
-  const pin = getPin();
-  markReportStale();
+function mapFastAuth(data, res) {
+  if (data.error === 'bad_pin' || data.error === 'wrong_pin') {
+    return takeResult({ ok: false, error: 'wrong_pin' });
+  }
+  if (data.error === 'locked') {
+    return {
+      ok: false,
+      error: 'locked',
+      retry_after_s: data.retry_after_s || Number(res.headers.get('Retry-After')) || 600
+    };
+  }
+  return null;
+}
+
+async function postFastJson(path, bodyObj) {
   if (looksOffline()) {
     reportNetwork(false);
     throw new NotSentError();
   }
+  if (DATA_MODE === 'mock' && !testFastSaveUrl) {
+    throw new Error('Fast-save URL not configured in practice mode');
+  }
+  const bodyText = JSON.stringify(bodyObj);
+  const url = `${fastSaveBaseUrl()}${path}`;
+  try {
+    const { res, data } = await fetchWithTimeout(url, bodyText, TIMEOUT_FAST_SAVE_MS, 'application/json');
+    if (!data || typeof data !== 'object') {
+      reportNetwork(false);
+      throw new Error(res && res.ok ? 'Could not read server reply' : `Server returned ${res ? res.status : 0}`);
+    }
+    const auth = mapFastAuth(data, res);
+    if (auth) {
+      reportNetwork(true);
+      return auth;
+    }
+    if (!res.ok || data.ok === false) {
+      reportNetwork(true);
+      return {
+        ok: false,
+        error: data.error || `Server returned ${res.status}`,
+        retry_after_s: data.retry_after_s,
+        fast: true
+      };
+    }
+    reportNetwork(true);
+    return { ...data, fast: true };
+  } catch (err) {
+    if (err && err.notSent) throw err;
+    if (isNetworkError(err)) reportNetwork(false);
+    throw err;
+  }
+}
+
+/** POST /api/save on the fast-save server. Same entry_id again returns status and never double-saves. */
+export async function callFastSave(action, payload = {}, opts = {}) {
+  const pin = getPin();
+  markReportStale();
   if (DATA_MODE === 'mock' && !testFastSaveUrl) {
     // Practice mode with the switch on still uses the local mock unless a test fake is wired.
     return callApi(action, payload, { ...opts, isWrite: true });
@@ -284,43 +357,18 @@ export async function callFastSave(action, payload = {}, opts = {}) {
   };
   if (payload && typeof payload === 'object' && payload.date) body.date = payload.date;
   if (payload && typeof payload === 'object' && payload.shop) body.shop = payload.shop;
+  return postFastJson('/api/save', body);
+}
 
-  const bodyText = JSON.stringify(body);
-  const url = `${fastSaveBaseUrl()}/api/save`;
-  try {
-    const { res, data } = await fetchWithTimeout(url, bodyText, TIMEOUT_FAST_SAVE_MS, 'application/json');
-    if (!data || typeof data !== 'object') {
-      reportNetwork(false);
-      throw new Error(res && res.ok ? 'Could not read server reply' : `Server returned ${res ? res.status : 0}`);
-    }
-    if (data.error === 'bad_pin' || data.error === 'wrong_pin') {
-      reportNetwork(true);
-      return takeResult({ ok: false, error: 'wrong_pin' });
-    }
-    if (data.error === 'locked') {
-      reportNetwork(true);
-      return {
-        ok: false,
-        error: 'locked',
-        retry_after_s: data.retry_after_s || Number(res.headers.get('Retry-After')) || 600
-      };
-    }
-    if (!res.ok || data.ok === false) {
-      reportNetwork(true);
-      return {
-        ok: false,
-        error: data.error || `Server returned ${res.status}`,
-        retry_after_s: data.retry_after_s,
-        fast: true
-      };
-    }
-    reportNetwork(true);
-    return takeResult({ ...data, fast: true });
-  } catch (err) {
-    if (err && err.notSent) throw err;
-    if (isNetworkError(err)) reportNetwork(false);
-    throw err;
-  }
+/**
+ * POST /api/status — read-only follow-up for up to 20 entry_ids.
+ * Same PIN / lockout / CORS rules as save. Does not write.
+ */
+export async function callFastStatus(entryIds = []) {
+  const pin = getPin();
+  const ids = (Array.isArray(entryIds) ? entryIds : []).filter(Boolean).slice(0, 20);
+  if (!ids.length) return { ok: true, entries: [], fast: true };
+  return postFastJson('/api/status', { pin, entry_ids: ids });
 }
 
 export async function callApi(action, payload = {}, opts = {}) {

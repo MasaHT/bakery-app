@@ -26,6 +26,14 @@ export let USE_FAST_SAVE = false;
 export function setUseFastSave(on) { USE_FAST_SAVE = !!on; }
 export const FAST_SAVE_URL = 'https://jumlop-bakery.apps.grok.bot';
 
+// Local automated tests only: sessionStorage bakery.test.fast=1 turns the switch on for this tab
+// (survives reload). Never set in production.
+try {
+  if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('bakery.test.fast') === '1') {
+    USE_FAST_SAVE = true;
+  }
+} catch (e) {}
+
 // v47 offline saves. PRACTICE_COPY stays false on the live app.
 export const PRACTICE_COPY = false;
 // true: the Apps Script (v47+) answers saves with saveOnce:true and applies one saveId once.

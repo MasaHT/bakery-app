@@ -1,6 +1,6 @@
 import { DATA_MODE, WHO_QUICK_NAMES } from './config.js';
 import { malawiToday, dmy, addDays, dowOf, getPin, setPin, isValidPin, onWrongPin, onNetworkStatus, callApi, looksOffline, pruneLastReads } from './api.js';
-import { startOutbox, flushOutbox, onOutboxChange, allItems, dismiss, dismissFinished, retry, serverSaveOnce, stateLabel } from './outbox.js';
+import { startOutbox, flushOutbox, onOutboxChange, visibleItems, dismiss, dismissFinished, retry, serverSaveOnce, stateLabel, outboxHeading } from './outbox.js';
 
 const WHO_STORAGE_KEY = 'bakery.who';
 const TAB_STORAGE_KEY = 'bakery.tab';
@@ -468,18 +468,14 @@ function initOfflineBanner() {
 function renderOutbox() {
   const bar = document.getElementById('outbox-bar');
   if (!bar) return;
-  const items = allItems();
+  const items = visibleItems();
   if (!items.length) { bar.hidden = true; bar.innerHTML = ''; return; }
   const waiting = items.filter((x) => x.state === 'waiting' || x.state === 'sending').length;
   const accepted = items.filter((x) => x.state === 'accepted').length;
   const problems = items.filter((x) => x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check').length;
   const landed = items.filter((x) => x.state === 'landed').length;
   bar.classList.toggle('all-done', !waiting && !accepted && !problems);
-  const head = waiting
-    ? `${waiting} save(s) on this phone, waiting to send`
-    : accepted
-      ? `${accepted} save(s) saved, finishing…`
-      : problems ? `${problems} save(s) need a look` : 'All saves done';
+  const head = outboxHeading(items);
   bar.innerHTML = `
     <h3>${esc(head)}</h3>
     ${items.slice().reverse().map((x) => `

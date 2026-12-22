@@ -6,7 +6,7 @@ import {
   EXPENSE_EDIT_DAYS_BACK
 } from '../config.js';
 import { callApi, malawiToday, dmy, dmyText, daySerial } from '../api.js';
-import { queueSave, onOutboxChange, allItems, getItem, waitingText, stateLabel, TEXT } from '../outbox.js';
+import { queueSave, onOutboxChange, allItems, getItem, pendingFor, waitingText, stateLabel, TEXT } from '../outbox.js';
 import { warnField, clearWarns } from '../warn.js';
 import { esc, kw, setupDateControl, renderDayWarnings, getWho, onWhoChange, notifySaved } from '../app.js';
 
@@ -442,6 +442,13 @@ export async function mount(panel) {
     if (editLockReason(date)) { refreshEditEntry(); return false; }
     const errEl = el('err');
     errEl.classList.remove('show');
+    // Do not load the sheet for edit while an earlier expense save for this day is still on its way —
+    // the sheet would show old numbers and an edit could be checked against the wrong day state.
+    if (pendingFor('expenses', (x) => x.date === date).length) {
+      errEl.textContent = 'Wait until this day’s expense save finishes before editing.';
+      errEl.classList.add('show');
+      return false;
+    }
     el('edit-btn').disabled = true;
     el('edit-btn').textContent = 'Loading…';
 

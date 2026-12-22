@@ -1,0 +1,354 @@
+/**
+ * Phone-size end-to-end tests against the real app screens (not a demo page).
+ * Local fakes only — never hits live Apps Script or live fast-save.
+ */
+import { describe, it, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { createScriptFake, createFastFake, closeServer, sentBackAllRefusedResult } from './fakes.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(__dirname, '..');
+const outDir = '/opt/cursor/artifacts';
+const PIN = '123456';
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png',
+  '.json': 'application/json',
+  '.txt': 'text/plain; charset=utf-8'
+};
+
+let scriptFake;
+let fastFake;
+let scriptUrl;
+let fastUrl;
+let appUrl;
+let appServer;
+let browser;
+let page;
+let swOverride = null; // optional string body for /sw.js
+
+function serveApp() {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    let rel = decodeURIComponent(url.pathname);
+    if (rel === '/') rel = '/index.html';
+    if (rel === '/sw.js' && typeof swOverride === 'string') {
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(swOverride);
+    }
+    const file = path.join(root, rel.replace(/^\//, ''));
+    if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+      res.writeHead(404);
+      return res.end('missing');
+    }
+    const ext = path.extname(file);
+    res.writeHead(200, { 'Content-Type': TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+    fs.createReadStream(file).pipe(res);
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve({ server, url: `http://127.0.0.1:${server.address().port}` });
+    });
+  });
+}
+
+async function wireFastSave() {
+  await page.evaluate(async ({ fastUrl, scriptUrl }) => {
+    sessionStorage.setItem('bakery.test.fast', '1');
+    sessionStorage.setItem('bakery.test.fastUrl', fastUrl);
+    sessionStorage.setItem('bakery.test.scriptUrl', scriptUrl);
+    const config = await import('./config.js');
+    config.setUseFastSave(true);
+    const api = await import('./api.js');
+    api.setTestWriteTargets({ fastUrl, scriptUrl });
+    api.setPin('123456');
+  }, { fastUrl, scriptUrl });
+}
+
+async function passWhoAndPin() {
+  // Who / PIN may already be set after a reload that kept localStorage.
+  const whoOpen = await page.locator('#who-modal').isVisible().catch(() => false);
+  if (whoOpen) {
+    await page.click('[data-who-pick="Pascal"]');
+  }
+  const pinOpen = await page.locator('#pin-modal').isVisible().catch(() => false);
+  if (pinOpen) {
+    await page.fill('#pin-input', PIN);
+    await page.click('#pin-save-btn');
+    await page.locator('#pin-modal').waitFor({ state: 'hidden', timeout: 5000 });
+  }
+  const stillNeedPin = await page.evaluate(() => {
+    try { return !/^\d{6}$/.test(localStorage.getItem('bakery.pin') || ''); } catch (e) { return true; }
+  });
+  if (stillNeedPin) {
+    await page.click('#pin-change-btn');
+    await page.locator('#pin-modal').waitFor({ state: 'visible', timeout: 5000 });
+    await page.fill('#pin-input', PIN);
+    await page.click('#pin-save-btn');
+    await page.locator('#pin-modal').waitFor({ state: 'hidden', timeout: 5000 });
+  }
+}
+
+async function openExpenses() {
+  await page.click('#tab-expenses');
+  await page.locator('#panel-expenses').waitFor({ state: 'visible', timeout: 8000 });
+  await page.locator('#exp-save-btn').waitFor({ state: 'visible', timeout: 8000 });
+}
+
+async function fillOneExpense() {
+  const row = page.locator('#exp-rows .expense-row').first();
+  await row.locator('[data-expense="category"]').selectOption('Fuel');
+  await row.locator('[data-expense="amount"]').fill('1500');
+  await row.locator('[data-expense="shop"]').selectOption('Town');
+  await row.locator('[data-expense="use"]').selectOption('Bakery');
+}
+
+async function waitOutbox(pred, timeoutMs = 8000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const items = await page.evaluate(async () => {
+      const o = await import('./outbox.js');
+      return o.allItems();
+    });
+    if (pred(items)) return items;
+    await page.evaluate(async () => {
+      const o = await import('./outbox.js');
+      await o.flushOutbox({ force: true });
+    });
+    await page.waitForTimeout(50);
+  }
+  throw new Error('waitOutbox timeout');
+}
+
+async function shot(name) {
+  fs.mkdirSync(outDir, { recursive: true });
+  await page.screenshot({ path: path.join(outDir, name), fullPage: true });
+}
+
+before(async () => {
+  scriptFake = createScriptFake({ pin: PIN });
+  fastFake = createFastFake({ pin: PIN, autoSyncMs: 80 });
+  scriptUrl = await scriptFake.listen();
+  fastUrl = await fastFake.listen();
+  const app = await serveApp();
+  appServer = app.server;
+  appUrl = app.url;
+  browser = await chromium.launch({ headless: true });
+});
+
+after(async () => {
+  if (browser) await browser.close();
+  if (appServer) await new Promise((r) => appServer.close(r));
+  await closeServer(scriptFake.server);
+  await closeServer(fastFake.server);
+});
+
+beforeEach(async () => {
+  swOverride = null;
+  fastFake.state.entries.clear();
+  fastFake.state.calls.length = 0;
+  fastFake.state.statusCalls.length = 0;
+  fastFake.state.autoSyncMs = 80;
+  fastFake.state.forceSync = null;
+  fastFake.state.forceReason = null;
+  fastFake.state.forceResult = null;
+  fastFake.state.omitResult = false;
+  fastFake.state.dropReply = false;
+  if (page) await page.close().catch(() => {});
+  page = await browser.newPage({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 2,
+    isMobile: true,
+    hasTouch: true
+  });
+  await page.goto(`${appUrl}/?mock=1`, { waitUntil: 'networkidle' });
+  await page.evaluate(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+  await page.reload({ waitUntil: 'networkidle' });
+  await passWhoAndPin();
+  await wireFastSave();
+});
+
+describe('E2E phone screens (fast-save)', () => {
+  it('expenses: save → Saved → synced', async () => {
+    await openExpenses();
+    await fillOneExpense();
+    await page.click('#exp-save-btn');
+    await waitOutbox((items) => items.some((x) => x.state === 'accepted' || x.state === 'landed'));
+    await page.waitForSelector('.outbox-item.st-accepted, .outbox-item.st-landed', { timeout: 5000 });
+    await shot('e2e_phone_saved.png');
+    await waitOutbox((items) => items.some((x) => x.state === 'landed'));
+    await page.waitForSelector('.outbox-item.st-landed', { timeout: 5000 });
+    await shot('e2e_phone_synced.png');
+    assert.ok(fastFake.state.calls.some((c) => c.action === 'saveExpense'));
+    assert.ok(fastFake.state.statusCalls.length >= 1);
+  });
+
+  it('expenses: refused → Fix and resend → synced', async () => {
+    fastFake.state.autoSyncMs = -1;
+    await openExpenses();
+    await fillOneExpense();
+    await page.click('#exp-save-btn');
+    const items = await waitOutbox((list) => list.some((x) => x.state === 'accepted'));
+    const id = items.find((x) => x.state === 'accepted').id;
+    const row = fastFake.state.entries.get(id);
+    row.sync = 'refused';
+    row.reason = 'stock_left_not_zero';
+    row.result = { ok: false, error: 'All not saved: Stock left is already in the sheet for Baguma. Use Replace this day.' };
+    await waitOutbox((list) => list.some((x) => x.id === id && x.state === 'rejected'));
+    await page.waitForSelector('.outbox-item.st-rejected', { timeout: 5000 });
+    await shot('e2e_phone_refused.png');
+    assert.match(
+      await page.locator('.outbox-item.st-rejected .ob-msg').innerText(),
+      /Stock left is already in the sheet/
+    );
+    await page.click(`[data-ob-fix="${id}"]`);
+    await page.waitForSelector('#panel-expenses:not([hidden])', { timeout: 5000 });
+    // Fix and resend loads rows; save again with a new id after server accepts.
+    fastFake.state.autoSyncMs = 40;
+    await page.locator('#exp-rows .expense-row').first().locator('[data-expense="amount"]').fill('1600');
+    await page.click('#exp-save-btn');
+    await waitOutbox((list) => list.some((x) => x.state === 'landed' && x.action === 'saveExpense'));
+    await shot('e2e_phone_fix_resend_synced.png');
+  });
+
+  it('needs_check shows Ask Masa and does not auto-resend', async () => {
+    fastFake.state.forceSync = 'needs_check';
+    fastFake.state.forceReason = 'needs_check';
+    await openExpenses();
+    await fillOneExpense();
+    const before = fastFake.state.calls.length;
+    await page.click('#exp-save-btn');
+    await waitOutbox((list) => list.some((x) => x.state === 'needs_check'));
+    await page.waitForSelector('.outbox-item.st-needs_check', { timeout: 5000 });
+    await shot('e2e_phone_needs_check.png');
+    const calls = fastFake.state.calls.length;
+    await page.waitForTimeout(200);
+    await page.evaluate(async () => {
+      const o = await import('./outbox.js');
+      await o.flushOutbox({ force: true });
+    });
+    assert.equal(fastFake.state.calls.length, calls);
+    assert.ok(calls > before);
+  });
+
+  it('offline then online sends the save', async () => {
+    await openExpenses();
+    await fillOneExpense();
+    await page.evaluate(() => { globalThis.__testOnline = false; });
+    await page.click('#exp-save-btn');
+    await waitOutbox((list) => list.some((x) => x.state === 'waiting'));
+    assert.equal(fastFake.state.calls.length, 0);
+    await shot('e2e_phone_offline_waiting.png');
+    await page.evaluate(() => { globalThis.__testOnline = true; });
+    await page.evaluate(async () => {
+      const o = await import('./outbox.js');
+      await o.flushOutbox({ force: true });
+    });
+    await waitOutbox((list) => list.some((x) => x.state === 'accepted' || x.state === 'landed'));
+    assert.ok(fastFake.state.calls.length >= 1);
+  });
+
+  it('reload mid-save keeps following (accepted → synced)', async () => {
+    fastFake.state.autoSyncMs = -1;
+    await openExpenses();
+    await fillOneExpense();
+    await page.click('#exp-save-btn');
+    const items = await waitOutbox((list) => list.some((x) => x.state === 'accepted'));
+    const id = items.find((x) => x.state === 'accepted').id;
+    await page.reload({ waitUntil: 'networkidle' });
+    await passWhoAndPin();
+    await wireFastSave();
+    // Still accepted in storage
+    const afterReload = await page.evaluate(async () => {
+      const o = await import('./outbox.js');
+      return o.allItems();
+    });
+    assert.ok(afterReload.some((x) => x.id === id && x.state === 'accepted'));
+    fastFake.finishRow(id);
+    await page.evaluate(async () => {
+      const o = await import('./outbox.js');
+      o.startOutbox();
+      await o.flushOutbox({ force: true });
+    });
+    await waitOutbox((list) => list.some((x) => x.id === id && x.state === 'landed') || !list.some((x) => x.id === id));
+    await shot('e2e_phone_reload_mid_save.png');
+  });
+
+  it('OK on Saved hides the row but later refusal still shows', async () => {
+    fastFake.state.autoSyncMs = -1;
+    await openExpenses();
+    await fillOneExpense();
+    await page.click('#exp-save-btn');
+    const items = await waitOutbox((list) => list.some((x) => x.state === 'accepted'));
+    const id = items.find((x) => x.state === 'accepted').id;
+    await page.click(`[data-ob-ok="${id}"]`);
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator(`.outbox-item`).count(), 0);
+    const row = fastFake.state.entries.get(id);
+    row.sync = 'refused';
+    row.reason = 'stock_left_not_zero';
+    row.result = sentBackAllRefusedResult(['Baguma']);
+    // action is saveExpense — use a refused expense-shaped result for wording
+    row.result = { ok: false, error: 'All not saved: Stock left is already in the sheet for Baguma. Use Replace this day.' };
+    await page.evaluate(async () => {
+      const o = await import('./outbox.js');
+      await o.flushOutbox({ force: true });
+    });
+    await waitOutbox((list) => list.some((x) => x.id === id && x.state === 'rejected'));
+    await page.waitForSelector('.outbox-item.st-rejected', { timeout: 5000 });
+    await shot('e2e_phone_ok_then_refused.png');
+  });
+
+  it('SW cache bump: waiting save still sends after update', async () => {
+    const realSw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
+    const oldSw = realSw.replace(/jumlop-bakery-shell-v24/g, 'jumlop-bakery-shell-v23-e2e');
+    swOverride = oldSw;
+
+    await page.goto(`${appUrl}/?mock=1`, { waitUntil: 'networkidle' });
+    await page.evaluate(() => {
+      localStorage.clear();
+      sessionStorage.clear();
+    });
+    await wireFastSave(); // before reload so boot sees targets
+    await page.reload({ waitUntil: 'networkidle' });
+    await passWhoAndPin();
+    await wireFastSave();
+
+    // Put a waiting save while "old" SW is active, offline so it stays waiting.
+    await page.evaluate(() => { globalThis.__testOnline = false; });
+    await openExpenses();
+    await fillOneExpense();
+    await page.click('#exp-save-btn');
+    await waitOutbox((list) => list.some((x) => x.state === 'waiting' && x.route === 'fast'));
+
+    // Flip to new SW body and trigger update; sessionStorage keeps fast-save targets.
+    swOverride = realSw;
+    await page.evaluate(async () => {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg) await reg.update();
+    });
+    await page.waitForTimeout(400);
+    await page.reload({ waitUntil: 'networkidle' });
+    await passWhoAndPin();
+    // Targets restored from sessionStorage on module load; reinforce and go online.
+    await wireFastSave();
+    await page.evaluate(() => { globalThis.__testOnline = true; });
+    await page.evaluate(async () => {
+      const o = await import('./outbox.js');
+      await o.flushOutbox({ force: true });
+    });
+    await waitOutbox((list) => list.some((x) => x.state === 'accepted' || x.state === 'landed'), 10000);
+    await shot('e2e_phone_sw_upgrade_waiting_save.png');
+    assert.ok(fastFake.state.calls.some((c) => c.action === 'saveExpense'));
+  });
+});

@@ -1,6 +1,6 @@
 /**
- * Local fakes of Apps Script writes and the fast-save POST /api/save contract.
- * Never pointed at live URLs. Made-up data only.
+ * Local fakes of Apps Script writes and the fast-save contract
+ * (POST /api/save + POST /api/status with result). Made-up data only.
  */
 import http from 'node:http';
 
@@ -43,9 +43,18 @@ function readBody(req) {
   });
 }
 
+function corsOptions(res) {
+  res.writeHead(204, {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type'
+  });
+  res.end();
+}
+
 export function createScriptFake(opts = {}) {
   const state = {
-    applied: new Map(), // saveId -> result
+    applied: new Map(),
     calls: [],
     dropReply: false,
     busyOnce: false,
@@ -54,22 +63,12 @@ export function createScriptFake(opts = {}) {
   };
 
   const server = http.createServer(async (req, res) => {
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type'
-      });
-      return res.end();
-    }
+    if (req.method === 'OPTIONS') return corsOptions(res);
     if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method' });
     let data;
     try { data = await readBody(req); } catch (e) { return json(res, 400, { ok: false, error: 'bad_json' }); }
     state.calls.push({ ...data, at: Date.now() });
-    if (state.dropReply) {
-      res.destroy();
-      return;
-    }
+    if (state.dropReply) { res.destroy(); return; }
     if (state.failPin || data.pin !== state.pin) {
       return json(res, 200, { ok: false, error: 'wrong_pin' });
     }
@@ -89,10 +88,14 @@ export function createScriptFake(opts = {}) {
   return { server, state, listen: listen(server) };
 }
 
-function scriptResult(action, payload) {
+export function scriptResult(action, payload) {
   switch (action) {
     case 'saveEntryWithHandovers':
-      return { ok: true, wholesale: { written: ['Baguma'], skipped: [], notes: [] }, handovers: { saved: [], alreadySaved: [] } };
+      return {
+        ok: true,
+        wholesale: { written: ['Baguma'], skipped: [], notes: [] },
+        handovers: { saved: [], alreadySaved: [] }
+      };
     case 'saveStJohnEntry':
       return { ok: true, wholesale: { written: ['Baguma'], skipped: [], notes: [] } };
     case 'saveExpense':
@@ -102,70 +105,142 @@ function scriptResult(action, payload) {
     case 'saveProduction':
       return { ok: true, written: ['Baguma|day'], skipped: [] };
     case 'saveDispatchCount':
-      return { ok: true, type: 'count', date: payload?.date, name: payload?.who || 'Test' };
+      return { ok: true, type: payload?.correction ? 'correction' : 'count', date: payload?.date, name: payload?.who || 'Test' };
     default:
       return { ok: false, error: `unknown ${action}` };
   }
 }
 
+/** Same wording the live mock / Apps Script path uses for Sent back All refused. */
+export function sentBackAllRefusedResult(products = ['Baguma']) {
+  return {
+    ok: true,
+    wholesale: {
+      written: [],
+      skipped: [{ field: 'sentBack' }],
+      notes: [`All not saved: Stock left is already in the sheet for ${products.join(', ')}. Use Replace this day.`]
+    },
+    handovers: { saved: [], alreadySaved: [] },
+    entry: { ok: true, rows: 0 }
+  };
+}
+
+function entryPayload(row) {
+  return {
+    entry_id: row.entry_id,
+    sync: row.sync,
+    reason: row.reason,
+    result: row.sync === 'pending' ? null : row.result,
+    balance_ready: row.sync === 'synced' && row.balance_mk != null,
+    balance_mk: row.balance_mk,
+    available_cash_mk: row.available_cash_mk,
+    deficit_mk: row.deficit_mk
+  };
+}
+
+function takePin(state, data, res) {
+  const now = Date.now();
+  if (state.lockedUntil > now) {
+    const retry = Math.ceil((state.lockedUntil - now) / 1000);
+    json(res, 429, { ok: false, error: 'locked', retry_after_s: retry }, { retry_after_s: retry });
+    return false;
+  }
+  if (typeof data.pin !== 'string' || !data.pin) {
+    json(res, 400, { ok: false, error: 'bad_request' });
+    return false;
+  }
+  if (data.pin !== state.pin) {
+    state.fails += 1;
+    if (state.fails >= 5) {
+      state.lockedUntil = now + 10 * 60 * 1000;
+      state.fails = 0;
+      json(res, 429, { ok: false, error: 'locked', retry_after_s: 600 }, { retry_after_s: 600 });
+      return false;
+    }
+    json(res, 401, { ok: false, error: 'bad_pin' });
+    return false;
+  }
+  state.fails = 0;
+  return true;
+}
+
 export function createFastFake(opts = {}) {
   const state = {
-    entries: new Map(), // entry_id -> { sync, reason, body, received }
+    entries: new Map(),
     calls: [],
+    statusCalls: [],
     pin: opts.pin || '123456',
     fails: 0,
     lockedUntil: 0,
     dropReply: false,
+    dropStatusReply: false,
     unavailable: false,
     autoSyncMs: opts.autoSyncMs == null ? 30 : opts.autoSyncMs,
-    forceSync: null, // set sync status for next insert
-    forceReason: null
+    forceSync: null,
+    forceReason: null,
+    forceResult: null,
+    omitResult: false // older-server mode: no result field
   };
 
+  function finishRow(row) {
+    if (row.sync !== 'pending') return;
+    if (state.forceSync === 'hold') return;
+    row.sync = 'synced';
+    row.reason = null;
+    if (!state.omitResult) {
+      row.result = row.result || scriptResult(row.action, row.payload);
+    }
+    row.balance_mk = 1000;
+    row.available_cash_mk = null;
+    row.deficit_mk = null;
+  }
+
   const server = http.createServer(async (req, res) => {
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type'
-      });
-      return res.end();
-    }
+    if (req.method === 'OPTIONS') return corsOptions(res);
     const url = new URL(req.url, 'http://127.0.0.1');
-    if (req.method !== 'POST' || url.pathname !== '/api/save') {
-      return json(res, 404, { ok: false, error: 'not_found' });
-    }
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method' });
+
     let data;
     try { data = await readBody(req); } catch (e) { return json(res, 400, { ok: false, error: 'bad_json' }); }
-    state.calls.push({ ...data, at: Date.now() });
-    if (state.dropReply) {
-      res.destroy();
-      return;
-    }
-    if (state.unavailable) return json(res, 503, { ok: false, error: 'unavailable' });
 
-    const now = Date.now();
-    if (state.lockedUntil > now) {
-      return json(res, 429, {
-        ok: false,
-        error: 'locked',
-        retry_after_s: Math.ceil((state.lockedUntil - now) / 1000)
-      }, { retry_after_s: Math.ceil((state.lockedUntil - now) / 1000) });
-    }
-
-    if (typeof data.pin !== 'string' || !data.pin) {
-      return json(res, 400, { ok: false, error: 'bad_request' });
-    }
-    if (data.pin !== state.pin) {
-      state.fails += 1;
-      if (state.fails >= 5) {
-        state.lockedUntil = now + 10 * 60 * 1000;
-        state.fails = 0;
-        return json(res, 429, { ok: false, error: 'locked', retry_after_s: 600 }, { retry_after_s: 600 });
+    if (url.pathname === '/api/status') {
+      state.statusCalls.push({ ...data, at: Date.now() });
+      if (state.dropStatusReply) { res.destroy(); return; }
+      if (state.unavailable) return json(res, 503, { ok: false, error: 'unavailable' });
+      if (!takePin(state, data, res)) return;
+      const ids = Array.isArray(data.entry_ids) ? data.entry_ids.slice(0, 20) : null;
+      if (!ids || !ids.length || ids.some((id) => !ENTRY_RE.test(String(id || '')))) {
+        return json(res, 400, { ok: false, error: 'bad_request' });
       }
-      return json(res, 401, { ok: false, error: 'bad_pin' });
+      const entries = ids.map((id) => {
+        const row = state.entries.get(id);
+        if (!row) {
+          return {
+            entry_id: id,
+            sync: 'unknown',
+            reason: null,
+            result: null,
+            balance_ready: false,
+            balance_mk: null,
+            available_cash_mk: null,
+            deficit_mk: null
+          };
+        }
+        const out = entryPayload(row);
+        if (state.omitResult) delete out.result;
+        return out;
+      });
+      return json(res, 200, { ok: true, entries, server_ms: 1 });
     }
-    state.fails = 0;
+
+    if (url.pathname !== '/api/save') {
+      return json(res, 404, { ok: false, error: 'not_found' });
+    }
+
+    state.calls.push({ ...data, at: Date.now() });
+    if (state.dropReply) { res.destroy(); return; }
+    if (state.unavailable) return json(res, 503, { ok: false, error: 'unavailable' });
+    if (!takePin(state, data, res)) return;
 
     const entryId = data.entry_id || data.saveId;
     const action = data.action;
@@ -186,50 +261,74 @@ export function createFastFake(opts = {}) {
     if (row) {
       duplicate = true;
     } else {
-      const sync = state.forceSync || 'pending';
+      const sync = state.forceSync && state.forceSync !== 'hold' ? state.forceSync : 'pending';
       const reason = state.forceReason || null;
+      let result = null;
+      if (sync !== 'pending') {
+        result = state.forceResult != null ? state.forceResult : (
+          sync === 'refused'
+            ? { ok: false, error: reason || 'refused' }
+            : scriptResult(action, payload)
+        );
+      }
       row = {
         entry_id: entryId,
         action,
         payload,
         sync,
         reason,
+        result: state.omitResult ? undefined : result,
+        balance_mk: sync === 'synced' ? 1000 : null,
+        available_cash_mk: null,
+        deficit_mk: null,
         received: Date.now()
       };
       state.entries.set(entryId, row);
+      const forced = state.forceSync;
       state.forceSync = null;
       state.forceReason = null;
-      if (sync === 'pending' && state.autoSyncMs >= 0) {
+      state.forceResult = null;
+      if (sync === 'pending' && state.autoSyncMs >= 0 && forced !== 'hold') {
         setTimeout(() => {
           const cur = state.entries.get(entryId);
-          if (cur && cur.sync === 'pending') cur.sync = 'synced';
+          if (cur) finishRow(cur);
         }, state.autoSyncMs);
       }
     }
 
-    return json(res, 200, {
+    const body = {
       ok: true,
       saved: true,
       entry_id: entryId,
       duplicate,
       sync: row.sync,
-      balance_ready: row.sync === 'synced',
-      balance_mk: row.sync === 'synced' ? 1000 : null,
-      available_cash_mk: null,
-      deficit_mk: null,
+      balance_ready: row.sync === 'synced' && row.balance_mk != null,
+      balance_mk: row.balance_mk,
+      available_cash_mk: row.available_cash_mk,
+      deficit_mk: row.deficit_mk,
       reason: row.reason,
+      result: row.sync === 'pending' ? null : (state.omitResult ? undefined : row.result),
       server_ms: 1
-    });
+    };
+    if (state.omitResult) delete body.result;
+    return json(res, 200, body);
   });
 
-  return { server, state, listen: listen(server) };
+  return {
+    server,
+    state,
+    finishRow: (id) => {
+      const row = state.entries.get(id);
+      if (row) finishRow(row);
+    },
+    listen: listen(server)
+  };
 }
 
 function listen(server) {
   return () => new Promise((resolve, reject) => {
     server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      resolve(`http://127.0.0.1:${port}`);
+      resolve(`http://127.0.0.1:${server.address().port}`);
     });
     server.on('error', reject);
   });

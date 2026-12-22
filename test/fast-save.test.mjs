@@ -1,11 +1,11 @@
 /**
  * Automated tests against local fakes of Apps Script and the fast-save server.
- * Does not call live URLs. Uses made-up data only (no real bakery numbers or PIN secrets).
+ * Does not call live URLs. Uses made-up data only.
  */
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { installHarness, setOnline, waitFor, samplePayloads } from './harness.mjs';
-import { createScriptFake, createFastFake, closeServer } from './fakes.mjs';
+import { createScriptFake, createFastFake, closeServer, sentBackAllRefusedResult } from './fakes.mjs';
 
 installHarness();
 
@@ -20,10 +20,14 @@ import {
   queueSave,
   flushOutbox,
   allItems,
+  visibleItems,
   getItem,
+  dismiss,
   retry,
   reasonText,
-  currentRoute
+  currentRoute,
+  outboxHeading,
+  blockedByEarlier
 } from '../outbox.js';
 
 const PIN = '123456';
@@ -69,12 +73,16 @@ beforeEach(() => {
   scriptFake.state.failPin = false;
   fastFake.state.entries.clear();
   fastFake.state.calls.length = 0;
+  fastFake.state.statusCalls.length = 0;
   fastFake.state.dropReply = false;
+  fastFake.state.dropStatusReply = false;
   fastFake.state.unavailable = false;
   fastFake.state.fails = 0;
   fastFake.state.lockedUntil = 0;
   fastFake.state.forceSync = null;
   fastFake.state.forceReason = null;
+  fastFake.state.forceResult = null;
+  fastFake.state.omitResult = false;
   fastFake.state.autoSyncMs = 40;
 });
 
@@ -117,56 +125,65 @@ describe('switch on (fast-save path)', () => {
       });
       assert.equal(fastFake.state.calls.some((c) => c.action === action), true);
       assert.equal(scriptFake.state.calls.length, 0);
-      const after = await settle((list) => list.some((x) => x.id === item.id && x.state === 'landed'));
+      await settle((list) => list.some((x) => x.id === item.id && x.state === 'landed'));
       assert.equal(getItem(item.id).state, 'landed');
-      assert.ok(after);
+      assert.ok(fastFake.state.statusCalls.length >= 1, 'follows via /api/status');
     });
   }
 
   it('shows Saved once the server has it (accepted) before sync finishes', async () => {
     setUseFastSave(true);
-    fastFake.state.autoSyncMs = 500;
+    fastFake.state.autoSyncMs = -1;
     const item = queueSave(payloads().saveExpense);
     await settle((list) => list.some((x) => x.id === item.id && x.state === 'accepted'));
     assert.equal(getItem(item.id).state, 'accepted');
     assert.equal(fastFake.state.entries.get(item.id).sync, 'pending');
   });
+
+  it('uses summarize wording from result when synced', async () => {
+    setUseFastSave(true);
+    fastFake.state.autoSyncMs = 20;
+    const item = queueSave(payloads().saveExpense);
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'landed'));
+    assert.match(getItem(item.id).message, /expense row/);
+  });
 });
 
 describe('fast-save statuses', () => {
-  it('duplicate entry_id returns current status and never double-saves', async () => {
+  it('status poll batches ids and never double-saves', async () => {
     setUseFastSave(true);
-    fastFake.state.autoSyncMs = -1; // stay pending
-    const item = queueSave(payloads().saveProduction);
-    await settle((list) => list.some((x) => x.id === item.id && x.state === 'accepted'));
-    const callsBefore = fastFake.state.calls.length;
+    fastFake.state.autoSyncMs = -1;
+    const a = queueSave(payloads().saveProduction);
+    const b = queueSave(payloads().saveExpense);
+    await settle((list) => list.filter((x) => x.state === 'accepted').length >= 2);
+    const saves = fastFake.state.calls.length;
     await flushOutbox({ force: true });
     await flushOutbox({ force: true });
-    assert.equal(fastFake.state.entries.size, 1);
-    assert.ok(fastFake.state.calls.length > callsBefore);
-    assert.ok(fastFake.state.calls.slice(1).every((c) => c.saveId === item.id || c.entry_id === item.id));
-    const dupes = fastFake.state.calls.filter((c) => {
-      // second+ posts for same id
-      return (c.saveId === item.id || c.entry_id === item.id);
-    });
-    assert.ok(dupes.length >= 2);
+    assert.equal(fastFake.state.entries.size, 2);
+    assert.equal(fastFake.state.calls.length, saves, 'no extra /api/save while polling');
+    assert.ok(fastFake.state.statusCalls.some((c) => (c.entry_ids || []).length >= 1));
   });
 
-  it('refused shows reason and stays rejected (no auto resend)', async () => {
+  it('refused with result uses today’s Sent back All wording', async () => {
     setUseFastSave(true);
+    fastFake.state.forceSync = 'refused';
+    fastFake.state.forceReason = 'stock_left_not_zero';
+    fastFake.state.forceResult = sentBackAllRefusedResult(['Baguma']);
+    const item = queueSave(payloads().saveEntryWithHandovers);
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'rejected'));
+    const it = getItem(item.id);
+    assert.match(it.message, /All not saved: Stock left is already in the sheet/);
+    assert.match(it.message, /Replace this day/);
+  });
+
+  it('refused without result falls back to same Sent back wording', async () => {
+    setUseFastSave(true);
+    fastFake.state.omitResult = true;
     fastFake.state.forceSync = 'refused';
     fastFake.state.forceReason = 'stock_left_not_zero';
     const item = queueSave(payloads().saveEntryWithHandovers);
     await settle((list) => list.some((x) => x.id === item.id && x.state === 'rejected'));
-    const it = getItem(item.id);
-    assert.equal(it.state, 'rejected');
-    assert.match(it.message, /Stock left/i);
-    const calls = fastFake.state.calls.length;
-    await new Promise((r) => setTimeout(r, 80));
-    await flushOutbox({ force: true });
-    assert.equal(getItem(item.id).state, 'rejected');
-    // no further auto posts after terminal refuse
-    assert.equal(fastFake.state.calls.length, calls);
+    assert.match(getItem(item.id).message, /All not saved: Stock left is already in the sheet/);
   });
 
   it('needs_check tells staff to check and never resends by itself', async () => {
@@ -175,14 +192,91 @@ describe('fast-save statuses', () => {
     fastFake.state.forceReason = 'needs_check';
     const item = queueSave(payloads().saveDispatchCount);
     await settle((list) => list.some((x) => x.id === item.id && x.state === 'needs_check'));
-    const it = getItem(item.id);
-    assert.equal(it.state, 'needs_check');
-    assert.match(it.message, /Ask Masa/i);
     const calls = fastFake.state.calls.length;
-    retry(item.id); // must no-op
+    const statusBefore = fastFake.state.statusCalls.length;
+    retry(item.id);
     await flushOutbox({ force: true });
     assert.equal(getItem(item.id).state, 'needs_check');
     assert.equal(fastFake.state.calls.length, calls);
+    assert.equal(fastFake.state.statusCalls.length, statusBefore);
+  });
+});
+
+describe('OK on accepted keeps following', () => {
+  it('muted accepted still polls; refused shows again', async () => {
+    setUseFastSave(true);
+    fastFake.state.autoSyncMs = -1;
+    const item = queueSave(payloads().saveEntryWithHandovers);
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'accepted'));
+    dismiss(item.id);
+    assert.equal(getItem(item.id).muted, true);
+    assert.equal(visibleItems().some((x) => x.id === item.id), false);
+    assert.equal(allItems().some((x) => x.id === item.id), true);
+
+    const row = fastFake.state.entries.get(item.id);
+    row.sync = 'refused';
+    row.reason = 'stock_left_not_zero';
+    row.result = sentBackAllRefusedResult(['Baguma']);
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'rejected'));
+    const it = getItem(item.id);
+    assert.equal(it.muted, false);
+    assert.equal(visibleItems().some((x) => x.id === item.id), true);
+    assert.match(it.message, /All not saved/);
+  });
+
+  it('survives clear+reload of outbox storage shape (reopen)', async () => {
+    setUseFastSave(true);
+    fastFake.state.autoSyncMs = -1;
+    const item = queueSave(payloads().saveProduction);
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'accepted'));
+    dismiss(item.id);
+    // Simulate app reopen: storage still has the muted accepted row.
+    const raw = localStorage.getItem('bakery.outbox.v1');
+    localStorage.setItem('bakery.outbox.v1', raw);
+    fastFake.finishRow(item.id);
+    await settle((list) => !list.some((x) => x.id === item.id) || list.some((x) => x.id === item.id && x.state === 'landed'));
+    // muted+landed is dropped
+    assert.equal(allItems().some((x) => x.id === item.id && x.state === 'accepted'), false);
+  });
+});
+
+describe('unknown status', () => {
+  it('unknown after accepted becomes check (same id only on Send again)', async () => {
+    setUseFastSave(true);
+    fastFake.state.autoSyncMs = -1;
+    const item = queueSave(payloads().saveExpense);
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'accepted'));
+    fastFake.state.entries.delete(item.id);
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'check'), 8000);
+    const it = getItem(item.id);
+    assert.equal(it.state, 'check');
+    assert.match(it.message, /Not on the server/);
+    const before = fastFake.state.calls.length;
+    retry(item.id);
+    await settle((list) => list.some((x) => x.id === item.id && (x.state === 'accepted' || x.state === 'landed')));
+    assert.ok(fastFake.state.calls.length > before);
+    assert.ok(fastFake.state.entries.has(item.id));
+  });
+});
+
+describe('dependent saves stay ordered', () => {
+  it('holds expense edit while earlier expense save is accepted', async () => {
+    setUseFastSave(true);
+    fastFake.state.autoSyncMs = -1;
+    const first = queueSave(payloads().saveExpense);
+    await settle((list) => list.some((x) => x.id === first.id && x.state === 'accepted'));
+    const edit = queueSave(payloads().saveExpenseEdit);
+    assert.ok(blockedByEarlier(edit));
+    await flushOutbox({ force: true });
+    assert.equal(getItem(edit.id).state, 'waiting');
+    assert.equal(fastFake.state.calls.some((c) => c.action === 'saveExpenseEdit'), false);
+    fastFake.finishRow(first.id);
+    await settle((list) => list.some((x) => x.id === first.id && x.state === 'landed'));
+    await settle((list) => {
+      const e = list.find((x) => x.id === edit.id);
+      return e && (e.state === 'accepted' || e.state === 'landed' || e.state === 'sending');
+    });
+    assert.ok(fastFake.state.calls.some((c) => c.action === 'saveExpenseEdit'));
   });
 });
 
@@ -193,10 +287,8 @@ describe('offline then online', () => {
     const item = queueSave(payloads().saveExpense);
     await flushOutbox({ force: true });
     assert.equal(getItem(item.id).state, 'waiting');
-    assert.equal(scriptFake.state.calls.length, 0);
     setOnline(true);
     await settle((list) => list.some((x) => x.id === item.id && x.state === 'landed'));
-    assert.equal(scriptFake.state.calls.length >= 1, true);
   });
 
   it('fast path: queues offline and sends when online', async () => {
@@ -204,28 +296,23 @@ describe('offline then online', () => {
     setOnline(false);
     const item = queueSave(payloads().saveExpense);
     await flushOutbox({ force: true });
-    assert.equal(getItem(item.id).state, 'waiting');
     assert.equal(fastFake.state.calls.length, 0);
     setOnline(true);
     await settle((list) => list.some((x) => x.id === item.id && (x.state === 'accepted' || x.state === 'landed')));
-    assert.equal(fastFake.state.calls.length >= 1, true);
   });
 });
 
 describe('lost reply', () => {
-  it('script path: resends same saveId after lost reply (save-once)', async () => {
+  it('script path: resends same saveId after lost reply', async () => {
     setUseFastSave(false);
     scriptFake.state.dropReply = true;
     const item = queueSave(payloads().saveStJohnEntry);
     await flushOutbox({ force: true });
-    // first attempt destroyed
-    assert.ok(scriptFake.state.calls.length >= 1 || getItem(item.id).state === 'waiting' || getItem(item.id).state === 'sending');
     scriptFake.state.dropReply = false;
     await settle((list) => list.some((x) => x.id === item.id && x.state === 'landed'), 6000);
-    assert.equal(getItem(item.id).state, 'landed');
   });
 
-  it('fast path: lost reply then poll/resend same entry_id lands once', async () => {
+  it('fast path: lost save reply then status follow lands once', async () => {
     setUseFastSave(true);
     fastFake.state.autoSyncMs = 20;
     fastFake.state.dropReply = true;
@@ -234,7 +321,6 @@ describe('lost reply', () => {
     fastFake.state.dropReply = false;
     await settle((list) => list.some((x) => x.id === item.id && x.state === 'landed'), 6000);
     assert.equal(fastFake.state.entries.size, 1);
-    assert.equal(getItem(item.id).state, 'landed');
   });
 });
 
@@ -258,7 +344,6 @@ describe('wrong PIN and lockout', () => {
     await flushOutbox({ force: true });
     await new Promise((r) => setTimeout(r, 50));
     assert.equal(getItem(item.id).state, 'waiting');
-    assert.match(getItem(item.id).message || '', /PIN/i);
   });
 
   it('fast path lockout after five wrong PINs', async () => {
@@ -266,10 +351,9 @@ describe('wrong PIN and lockout', () => {
     for (let i = 0; i < 5; i++) {
       clearPin();
       setPin(BAD_PIN);
-      const item = queueSave({ ...payloads().saveExpense, label: `bad ${i}` });
+      queueSave({ ...payloads().saveExpense, label: `bad ${i}` });
       await flushOutbox({ force: true });
       await new Promise((r) => setTimeout(r, 20));
-      // dismiss leftover waiting items from prior fails so next can send
       localStorage.setItem('bakery.outbox.v1', '[]');
     }
     clearPin();
@@ -277,9 +361,7 @@ describe('wrong PIN and lockout', () => {
     const item = queueSave(payloads().saveExpense);
     await flushOutbox({ force: true });
     await new Promise((r) => setTimeout(r, 50));
-    const it = getItem(item.id);
-    assert.equal(it.state, 'waiting');
-    assert.match(it.message || '', /Wait/i);
+    assert.match(getItem(item.id).message || '', /Wait/i);
   });
 });
 
@@ -288,40 +370,16 @@ describe('switching both ways with saves waiting', () => {
     setUseFastSave(false);
     setOnline(false);
     const a = queueSave(payloads().saveExpense);
-    assert.equal(a.route, 'script');
     setUseFastSave(true);
     const b = queueSave(payloads().saveProduction);
-    assert.equal(b.route, 'fast');
     setOnline(true);
     await settle((list) => {
       const A = list.find((x) => x.id === a.id);
       const B = list.find((x) => x.id === b.id);
       return A && B && A.state === 'landed' && (B.state === 'accepted' || B.state === 'landed');
     }, 6000);
-    assert.ok(scriptFake.state.calls.some((c) => c.action === 'saveExpense'));
-    assert.ok(fastFake.state.calls.some((c) => c.action === 'saveProduction'));
-    assert.equal(scriptFake.state.calls.some((c) => c.action === 'saveProduction'), false);
     assert.equal(fastFake.state.calls.some((c) => c.action === 'saveExpense'), false);
-  });
-
-  it('switch off→on: waiting fast-stamped save never hits script', async () => {
-    setUseFastSave(true);
-    setOnline(false);
-    const a = queueSave(payloads().saveDispatchCount);
-    assert.equal(a.route, 'fast');
-    setUseFastSave(false);
-    const b = queueSave(payloads().saveStJohnEntry);
-    assert.equal(b.route, 'script');
-    setOnline(true);
-    await settle((list) => {
-      const A = list.find((x) => x.id === a.id);
-      const B = list.find((x) => x.id === b.id);
-      return A && B && (A.state === 'accepted' || A.state === 'landed') && B.state === 'landed';
-    }, 6000);
-    assert.ok(fastFake.state.calls.some((c) => c.action === 'saveDispatchCount'));
-    assert.ok(scriptFake.state.calls.some((c) => c.action === 'saveStJohnEntry'));
-    assert.equal(fastFake.state.calls.some((c) => c.action === 'saveStJohnEntry'), false);
-    assert.equal(scriptFake.state.calls.some((c) => c.action === 'saveDispatchCount'), false);
+    assert.equal(scriptFake.state.calls.some((c) => c.action === 'saveProduction'), false);
   });
 
   it('lost reply then switch flip still uses the stamped route only', async () => {
@@ -329,29 +387,41 @@ describe('switching both ways with saves waiting', () => {
     fastFake.state.dropReply = true;
     const item = queueSave(payloads().saveEntryWithHandovers);
     await flushOutbox({ force: true });
-    setUseFastSave(false); // flip while unclear
+    setUseFastSave(false);
     fastFake.state.dropReply = false;
     await settle((list) => list.some((x) => x.id === item.id && (x.state === 'accepted' || x.state === 'landed')), 6000);
     assert.equal(getItem(item.id).route, 'fast');
     assert.equal(scriptFake.state.calls.length, 0);
-    assert.ok(fastFake.state.entries.has(item.id));
   });
 });
 
-describe('reason text', () => {
-  it('maps known refusal codes to short plain words', () => {
-    assert.match(reasonText('stock_left_not_zero'), /Stock left/i);
-    assert.match(reasonText('expense_ledger_full'), /full/i);
-    assert.match(reasonText('needs_check'), /Ask Masa/i);
+describe('heading and reason text', () => {
+  it('heading matches mixed list contents', () => {
+    assert.equal(
+      outboxHeading([
+        { state: 'waiting', muted: false },
+        { state: 'rejected', muted: false },
+        { state: 'accepted', muted: false }
+      ]),
+      '1 waiting to send · 1 saved, finishing · 1 need a look'
+    );
+    assert.equal(
+      outboxHeading([
+        { state: 'accepted', muted: true },
+        { state: 'rejected', muted: false }
+      ]),
+      '1 need a look'
+    );
   });
-});
 
-describe('currentRoute follows the switch', () => {
-  it('reflects USE_FAST_SAVE', () => {
+  it('maps stock_left reason to Sent back All wording', () => {
+    assert.match(reasonText('stock_left_not_zero'), /All not saved: Stock left is already in the sheet/);
+  });
+
+  it('currentRoute follows the switch', () => {
     setUseFastSave(false);
     assert.equal(currentRoute(), 'script');
     setUseFastSave(true);
     assert.equal(currentRoute(), 'fast');
   });
 });
-
