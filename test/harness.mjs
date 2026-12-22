@@ -104,7 +104,17 @@ export function samplePayloads(date = '2026-12-20') {
       payload: {
         date,
         who: 'Test',
-        rows: [{ shop: 'Town', origShop: 'Town', amount: 500 }]
+        rows: [{
+          op: 'update',
+          shop: 'Town',
+          origShop: 'Town',
+          origRow: 18,
+          amount: 5500,
+          category: 'Transport',
+          use: 'Bakery',
+          name: '',
+          sig: '["Bakery: Transport",5000,"",""]'
+        }]
       },
       label: `Expense edit ${date}`,
       date

@@ -52,6 +52,26 @@ function corsOptions(res) {
   res.end();
 }
 
+function expenseEditConflictBody(payload, saveId) {
+  const rows = Array.isArray(payload?.rows) ? payload.rows : [];
+  const conflicts = rows
+    .filter((r) => r && (r.op === 'update' || r.op === 'add' || r.op === 'remove'))
+    .map((r, i) => {
+      if (r.op === 'remove') return { cell: `R${i + 1}`, now: 'not in the expense list any more' };
+      const label = `${r.use ? r.use + ': ' : ''}${r.category === 'Other' ? (r.name || 'Other') : (r.category || 'No category')}`;
+      return { cell: `T${18 + i}`, now: `${label} ${r.amount}` };
+    });
+  return {
+    ok: false,
+    error: 'conflict',
+    note: 'Someone changed these expenses after you opened them (T18). Nothing was saved.',
+    conflicts,
+    action: 'saveExpenseEdit',
+    saveOnce: true,
+    saveId
+  };
+}
+
 export function createScriptFake(opts = {}) {
   const state = {
     applied: new Map(),
@@ -59,7 +79,11 @@ export function createScriptFake(opts = {}) {
     dropReply: false,
     busyOnce: false,
     pin: opts.pin || '123456',
-    failPin: false
+    failPin: false,
+    // Simulate Apps Script re-checking sig on resend after a lost reply (returns conflict).
+    expenseEditConflictOnReplay: false,
+    // When true, conflict.now amounts differ from the payload (another phone changed them).
+    expenseEditConflictMismatch: false
   };
 
   const server = http.createServer(async (req, res) => {
@@ -68,7 +92,6 @@ export function createScriptFake(opts = {}) {
     let data;
     try { data = await readBody(req); } catch (e) { return json(res, 400, { ok: false, error: 'bad_json' }); }
     state.calls.push({ ...data, at: Date.now() });
-    if (state.dropReply) { res.destroy(); return; }
     if (state.failPin || data.pin !== state.pin) {
       return json(res, 200, { ok: false, error: 'wrong_pin' });
     }
@@ -78,10 +101,24 @@ export function createScriptFake(opts = {}) {
     }
     const { action, payload, saveId } = data;
     if (saveId && state.applied.has(saveId)) {
-      return json(res, 200, { ...state.applied.get(saveId), saveOnce: true, saveId, duplicate: true });
+      let body;
+      if (action === 'saveExpenseEdit' && state.expenseEditConflictOnReplay) {
+        body = expenseEditConflictBody(payload, saveId);
+        if (state.expenseEditConflictMismatch) {
+          body.conflicts = (body.conflicts || []).map((c) => (
+            /not in the expense list/i.test(c.now) ? c : { ...c, now: c.now.replace(/(\d+)(\s*)$/, (_, n) => `${Number(n) + 99}$2`) }
+          ));
+        }
+      } else {
+        body = { ...state.applied.get(saveId), saveOnce: true, saveId, duplicate: true };
+      }
+      if (state.dropReply) { res.destroy(); return; }
+      return json(res, 200, body);
     }
     const result = scriptResult(action, payload);
     if (saveId) state.applied.set(saveId, result);
+    // Apply first, then drop — same as a real lost reply after the sheet wrote.
+    if (state.dropReply) { res.destroy(); return; }
     return json(res, 200, { ...result, saveOnce: true, saveId });
   });
 
@@ -228,7 +265,9 @@ export function createFastFake(opts = {}) {
     forceSync: null,
     forceReason: null,
     forceResult: null,
-    omitResult: false // older-server mode: no result field
+    omitResult: false, // older-server mode: no result field
+    expenseEditConflictOnReplay: false,
+    expenseEditConflictMismatch: false
   };
 
   function finishRow(row) {
@@ -287,7 +326,6 @@ export function createFastFake(opts = {}) {
     }
 
     state.calls.push({ ...data, at: Date.now() });
-    if (state.dropReply) { res.destroy(); return; }
     if (state.unavailable) return json(res, 503, { ok: false, error: 'unavailable' });
     if (!takePin(state, data, res)) return;
 
@@ -309,6 +347,17 @@ export function createFastFake(opts = {}) {
     let row = state.entries.get(entryId);
     if (row) {
       duplicate = true;
+      if (action === 'saveExpenseEdit' && state.expenseEditConflictOnReplay) {
+        const body = expenseEditConflictBody(payload, entryId);
+        if (state.expenseEditConflictMismatch) {
+          body.conflicts = (body.conflicts || []).map((c) => (
+            /not in the expense list/i.test(c.now) ? c : { ...c, now: c.now.replace(/(\d+)(\s*)$/, (_, n) => `${Number(n) + 99}$2`) }
+          ));
+        }
+        row.sync = 'refused';
+        row.reason = 'conflict';
+        row.result = body;
+      }
     } else {
       const sync = state.forceSync && state.forceSync !== 'hold' ? state.forceSync : 'pending';
       const reason = state.forceReason || null;
@@ -360,6 +409,8 @@ export function createFastFake(opts = {}) {
       server_ms: 1
     };
     if (state.omitResult) delete body.result;
+    // Apply/store first, then drop — same as a real lost reply after the server wrote.
+    if (state.dropReply) { res.destroy(); return; }
     return json(res, 200, body);
   });
 

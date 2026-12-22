@@ -47,6 +47,10 @@ export function stateLabel(item) {
 
 /** Exact lockout line (server: 429, error locked, retry_after_s 600). */
 export const LOCKOUT_MESSAGE = 'Wrong PIN too many times. Wait 10 min.';
+/** Stale expense edit on a first attempt that got a reply. */
+export const EXPENSE_EDIT_CONFLICT_MESSAGE = 'Someone else changed these expenses. Open them again and try again.';
+/** Resend after lost reply: conflict values do not match, or cannot be read. */
+export const EXPENSE_EDIT_UNSURE_MESSAGE = 'Not sure it saved. Open these expenses and check.';
 
 /** One short line for a save’s latest state — never repeats the label inside the message. */
 export function statusLine(item) {
@@ -244,8 +248,8 @@ export function reasonText(reason) {
   if (/tab_missing|no_tab_for_month|no wholesale tab/i.test(r)) {
     return 'Not saved: the sheet for that month is not ready. Tell Masa.';
   }
-  if (/^conflict$/i.test(r) || /\bconflict\b/i.test(r) && !/\s/.test(r)) {
-    return 'Someone else changed these expenses. Open them again and try again.';
+  if (/^conflict$/i.test(r) || (/\bconflict\b/i.test(r) && !/\s/.test(r))) {
+    return EXPENSE_EDIT_CONFLICT_MESSAGE;
   }
   if (/needs_check/i.test(r)) return ''; // label already says "Ask Masa to check"
   if (/^refused$/i.test(r)) return 'The sheet did not accept it.';
@@ -333,6 +337,97 @@ function formatProductionKept(lines) {
   return parts.join(' ');
 }
 
+function expenseEditWantLabel(row) {
+  return `${row.use ? row.use + ': ' : ''}${row.category === 'Other' ? (row.name || 'Other') : (row.category || 'No category')}`;
+}
+
+function parseConflictNow(now) {
+  const s = String(now == null ? '' : now).trim();
+  if (/not in the expense list/i.test(s)) return { removed: true };
+  const m = /^(.*)\s(-?\d+(?:\.\d+)?)$/.exec(s);
+  if (!m) return null;
+  return { label: m[1].trim(), amount: Number(m[2]) };
+}
+
+/**
+ * true = conflict.now values match what this edit asked for (our earlier apply).
+ * false = readable values that do not match.
+ * null = cannot tell from the conflict list alone.
+ */
+export function expenseEditConflictsMatchRequest(it, conflicts) {
+  const changes = (it?.payload?.rows || []).filter((r) => r && (r.op === 'update' || r.op === 'add' || r.op === 'remove'));
+  if (!changes.length || !Array.isArray(conflicts) || !conflicts.length) return null;
+  for (const ch of changes) {
+    if (ch.op === 'remove') {
+      if (!conflicts.some((c) => /not in the expense list/i.test(String(c?.now || '')))) return false;
+      continue;
+    }
+    const wantLabel = expenseEditWantLabel(ch);
+    const wantAmt = Number(ch.amount);
+    if (!Number.isFinite(wantAmt)) return null;
+    const hit = conflicts.some((c) => {
+      const p = parseConflictNow(c?.now);
+      if (!p || p.removed) return false;
+      if (p.amount !== wantAmt) return false;
+      return !p.label || p.label === wantLabel || p.label.includes(wantLabel) || wantLabel.includes(p.label);
+    });
+    if (!hit) return false;
+  }
+  return true;
+}
+
+function expenseEditSheetMatchesRequest(it, data) {
+  const rows = data?.rows || [];
+  const changes = (it?.payload?.rows || []).filter((r) => r && (r.op === 'update' || r.op === 'add' || r.op === 'remove'));
+  if (!changes.length) return false;
+  return changes.every((ch) => {
+    if (ch.op === 'remove') {
+      return !rows.some((r) => r.shop === ch.origShop && Number(r.row) === Number(ch.origRow));
+    }
+    const wantLabel = expenseEditWantLabel(ch);
+    const wantAmt = Number(ch.amount);
+    return rows.some((r) => r.shop === ch.shop
+      && Number(r.amount) === wantAmt
+      && String(r.label || '') === wantLabel);
+  });
+}
+
+/**
+ * After a lost reply, a resend can get "conflict" because the sheet already holds
+ * our values (old sig in the payload). Only then: match → saved; mismatch/unread → unsure.
+ * A conflict on a first attempt that got a reply stays EXPENSE_EDIT_CONFLICT_MESSAGE.
+ */
+async function resolveExpenseEditConflict(it, res) {
+  const n = (it.payload?.rows || []).length;
+  const saved = { state: 'landed', message: `Saved ${n} change(s) for ${dmy(it.date)}.`, kept: [] };
+  const unsure = { state: 'check', message: EXPENSE_EDIT_UNSURE_MESSAGE, kept: [] };
+
+  if (Array.isArray(res?.conflicts) && res.conflicts.length) {
+    const match = expenseEditConflictsMatchRequest(it, res.conflicts);
+    if (match === true) return saved;
+    if (match === false) return unsure;
+  }
+
+  try {
+    const data = await callApi('loadExpensesForEdit', { date: it.date }, { isWrite: false });
+    if (!data || data.ok === false) return unsure;
+    if (expenseEditSheetMatchesRequest(it, data)) return saved;
+    return unsure;
+  } catch (e) {
+    return unsure;
+  }
+}
+
+async function finalizeSummarize(it, res, sum) {
+  if (it.action === 'saveExpenseEdit'
+    && res && res.ok === false
+    && /^conflict$/i.test(String(res.error || ''))
+    && it.unconfirmedSend) {
+    return resolveExpenseEditConflict(it, res);
+  }
+  return sum;
+}
+
 /** Plain staff line for a refused result — never raw codes or cell refs. */
 function refusedFromResult(it, res) {
   const err = String(res?.error || '').trim();
@@ -344,7 +439,7 @@ function refusedFromResult(it, res) {
   }
 
   if (/^conflict$/i.test(err) || (it.action === 'saveExpenseEdit' && /^conflict$/i.test(err))) {
-    return { state: 'rejected', message: 'Someone else changed these expenses. Open them again and try again.', kept: [] };
+    return { state: 'rejected', message: EXPENSE_EDIT_CONFLICT_MESSAGE, kept: [] };
   }
   if (/tab_missing|no_tab_for_month/i.test(err)) {
     return { state: 'rejected', message: 'Not saved: the sheet for that month is not ready. Tell Masa.', kept: [] };
@@ -448,20 +543,34 @@ async function messageFromFast(it, entry) {
   if (hasResult) {
     let sum = summarize(it, entry.result);
     sum = await applyProductionKeptMessage(it, sum);
-    // Sync status wins for terminal outcome; wording still comes from summarize / result.
     if (entry.sync === 'refused') {
-      return { message: sum.message || reasonText(entry.reason), kept: sum.kept || [] };
+      sum = await finalizeSummarize(it, entry.result, sum);
+      // Default refused → rejected. Only expense-edit lost-reply reconciliation may land/check.
+      const reconciled = it.action === 'saveExpenseEdit' && it.unconfirmedSend
+        && (sum.state === 'landed' || sum.state === 'check');
+      return {
+        state: reconciled ? sum.state : 'rejected',
+        message: sum.message || reasonText(entry.reason),
+        kept: sum.kept || []
+      };
     }
     if (entry.sync === 'needs_check') {
       // One short line only — do not append a second "Ask Masa…" sentence.
-      return { message: '', kept: sum.kept || [] };
+      return { state: 'needs_check', message: '', kept: sum.kept || [] };
     }
-    return { message: sum.message, kept: sum.kept || [] };
+    return { state: 'landed', message: sum.message, kept: sum.kept || [] };
   }
   // Older server: no result field — fall back to reason / short labels.
-  if (entry.sync === 'refused') return { message: reasonText(entry.reason), kept: [] };
-  if (entry.sync === 'needs_check') return { message: '', kept: [] };
-  return { message: '', kept: [] };
+  if (entry.sync === 'refused') {
+    const fakeRes = { ok: false, error: entry.reason };
+    let sum = { state: 'rejected', message: reasonText(entry.reason), kept: [] };
+    sum = await finalizeSummarize(it, fakeRes, sum);
+    const reconciled = it.action === 'saveExpenseEdit' && it.unconfirmedSend
+      && (sum.state === 'landed' || sum.state === 'check');
+    return { state: reconciled ? sum.state : 'rejected', message: sum.message, kept: sum.kept || [] };
+  }
+  if (entry.sync === 'needs_check') return { state: 'needs_check', message: '', kept: [] };
+  return { state: 'landed', message: '', kept: [] };
 }
 
 async function applyFastEntry(it, entry) {
@@ -515,18 +624,22 @@ async function applyFastEntry(it, entry) {
       landedAt: malawiNowLabel(),
       nextPollAt: 0,
       unknownTries: 0,
-      muted: false
+      muted: false,
+      unconfirmedSend: false
     });
   }
   if (sync === 'refused') {
     const msg = await messageFromFast(it, entry);
+    const st = msg.state === 'landed' || msg.state === 'check' ? msg.state : 'rejected';
     return update(it.id, {
-      state: 'rejected',
+      state: st,
       message: msg.message,
       kept: msg.kept,
-      sync,
+      sync: st === 'landed' ? 'synced' : (st === 'check' ? sync : sync),
       duplicate: !!entry.duplicate,
+      landedAt: st === 'landed' ? malawiNowLabel() : undefined,
       nextPollAt: 0,
+      unconfirmedSend: false,
       unknownTries: 0,
       muted: false // show again even if OK hid it while pending
     });
@@ -626,15 +739,18 @@ async function runFlush(opts) {
           res = await callWrite(it.action, it.payload, { isWrite: true, saveId: it.saveId || it.id, route });
         } catch (err) {
           if (err && err.notSent) { update(it.id, { state: 'waiting' }); scheduleBackoff(); break; }
+          // Reply lost after the request may have left the phone — keep the same id for resend.
           if (route === 'fast' || serverSaveOnce()) {
-            update(it.id, { state: 'waiting', message: '' });
+            update(it.id, { state: 'waiting', message: '', unconfirmedSend: true });
             scheduleBackoff();
             break;
           }
           update(it.id, { state: 'check', message: 'Weak internet: the phone did not hear back. Check the sheet before saving again.' });
           break;
         }
-        if (res && res.error === 'wrong_pin') { update(it.id, { state: 'waiting', message: 'Waiting for the Family PIN.' }); break; }
+        // Keep unconfirmedSend on this reply so a conflict can be reconciled, then clear below.
+        const pendingConfirm = !!it.unconfirmedSend;
+        if (res && res.error === 'wrong_pin') { update(it.id, { state: 'waiting', message: 'Waiting for the Family PIN.', unconfirmedSend: pendingConfirm }); break; }
         if (res && res.error === 'locked') {
           // Server: 429 + { error: 'locked', retry_after_s: 600 } (10 min). Keep save queued.
           const waitS = Math.max(1, Number(res.retry_after_s) || 600);
@@ -674,12 +790,22 @@ async function runFlush(opts) {
           scheduleBackoff();
           break;
         }
-        if (res && res.checkSheet) { update(it.id, { state: 'check', message: dmyText(res.error || 'Check the sheet before saving again.') }); continue; }
+        if (res && res.checkSheet) { update(it.id, { state: 'check', message: dmyText(res.error || 'Check the sheet before saving again.'), unconfirmedSend: false }); continue; }
         if (res && res.saveOnce) { try { localStorage.removeItem(NO_SAVE_ONCE_KEY); } catch (e) {} }
         else if (res && res.ok === true) { try { localStorage.setItem(NO_SAVE_ONCE_KEY, '1'); } catch (e) {} }
-        let sum = summarize(it, res);
-        sum = await applyProductionKeptMessage(it, sum);
-        update(it.id, { state: sum.state, message: sum.message, kept: sum.keptNames || sum.kept, landedAt: malawiNowLabel(), duplicate: !!res.duplicate });
+        // Use the in-memory item (still has unconfirmedSend) for conflict reconciliation.
+        const forSum = pendingConfirm ? { ...it, unconfirmedSend: true } : it;
+        let sum = summarize(forSum, res);
+        sum = await applyProductionKeptMessage(forSum, sum);
+        sum = await finalizeSummarize(forSum, res, sum);
+        update(it.id, {
+          state: sum.state,
+          message: sum.message,
+          kept: sum.keptNames || sum.kept,
+          landedAt: sum.state === 'landed' ? malawiNowLabel() : undefined,
+          duplicate: !!res.duplicate,
+          unconfirmedSend: false
+        });
         backoffMs = 0;
         nextTry = 0;
       }

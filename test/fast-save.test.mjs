@@ -25,6 +25,7 @@ import {
   setFastSavePilot,
   isFastSavePilotOn,
   isFastSaveActive,
+  applyPilotKillSwitch,
   PRODUCTION_MIN_DATE,
   PRODUCTION_MAX_DATE,
   DISPATCH_MIN_DATE,
@@ -53,7 +54,10 @@ import {
   blockedByEarlier,
   pollDelay,
   LOCKOUT_MESSAGE,
-  staffSafeText
+  staffSafeText,
+  EXPENSE_EDIT_CONFLICT_MESSAGE,
+  EXPENSE_EDIT_UNSURE_MESSAGE,
+  expenseEditConflictsMatchRequest
 } from '../outbox.js';
 
 const PIN = '123456';
@@ -98,6 +102,8 @@ beforeEach(() => {
   scriptFake.state.dropReply = false;
   scriptFake.state.busyOnce = false;
   scriptFake.state.failPin = false;
+  scriptFake.state.expenseEditConflictOnReplay = false;
+  scriptFake.state.expenseEditConflictMismatch = false;
   fastFake.state.entries.clear();
   fastFake.state.calls.length = 0;
   fastFake.state.statusCalls.length = 0;
@@ -111,6 +117,8 @@ beforeEach(() => {
   fastFake.state.forceResult = null;
   fastFake.state.omitResult = false;
   fastFake.state.autoSyncMs = 40;
+  fastFake.state.expenseEditConflictOnReplay = false;
+  fastFake.state.expenseEditConflictMismatch = false;
 });
 
 function payloads() {
@@ -525,12 +533,23 @@ describe('heading and reason text', () => {
 
   it('tab_missing and conflict have plain staff wording; unknown codes never say already in the sheet', () => {
     assert.equal(reasonText('tab_missing'), 'Not saved: the sheet for that month is not ready. Tell Masa.');
-    assert.equal(reasonText('conflict'), 'Someone else changed these expenses. Open them again and try again.');
+    assert.equal(reasonText('conflict'), EXPENSE_EDIT_CONFLICT_MESSAGE);
     const unknown = reasonText('brand_new_server_code');
     assert.doesNotMatch(unknown, /already in the sheet/i);
     assert.doesNotMatch(unknown, /brand_new_server_code/);
     assert.match(unknown, /Tell Masa|did not accept/i);
+  });
+
+  it('cell codes such as BB88 never appear on screen (notes and dispatch layout lines)', () => {
     assert.doesNotMatch(staffSafeText('Cell BB88 and AP409 done'), /BB88|AP409/);
+    assert.doesNotMatch(staffSafeText('Layout problem near BB88 — check the day block'), /BB88/);
+    assert.doesNotMatch(
+      staffSafeText('Someone changed these expenses after you opened them (BB88 now: Bakery: Transport 5500).'),
+      /BB88/
+    );
+    const conflictNote = expenseEditConflictResult().note;
+    assert.match(conflictNote, /BB88/);
+    assert.doesNotMatch(staffSafeText(conflictNote), /BB88/);
   });
 
   it('pollDelay caps at 30s so pending entries keep getting /api/status', () => {
@@ -619,8 +638,8 @@ describe('per-phone fast-save pilot', () => {
     setFastSavePilot(true);
     assert.equal(localStorage.getItem('bakery.fastSave.pilot'), '1');
     setAllowFastSavePilot(false);
-    // App boot clears the flag when pilots are disabled (same call as app.js).
-    setFastSavePilot(false);
+    // App boot: applyPilotKillSwitch() when ALLOW_FAST_SAVE_PILOT is false.
+    applyPilotKillSwitch();
     assert.equal(localStorage.getItem('bakery.fastSave.pilot'), null);
     setAllowFastSavePilot(true);
     assert.equal(isFastSavePilotOn(), false);
@@ -649,6 +668,97 @@ describe('per-phone fast-save pilot', () => {
   });
 });
 
+describe('expense edit conflict after lost reply', () => {
+  function transportEdit(amount = 5500) {
+    const base = payloads().saveExpenseEdit;
+    return {
+      ...base,
+      payload: {
+        ...base.payload,
+        rows: [{ ...base.payload.rows[0], amount }]
+      }
+    };
+  }
+
+  it('script route: lost reply then matching conflict → saved (same id, no extra send pattern change)', async () => {
+    setUseFastSave(false);
+    scriptFake.state.expenseEditConflictOnReplay = true;
+    scriptFake.state.dropReply = true;
+    const item = queueSave(transportEdit(5500));
+    await flushOutbox({ force: true });
+    assert.equal(getItem(item.id).unconfirmedSend, true);
+    assert.equal(getItem(item.id).state, 'waiting');
+    scriptFake.state.dropReply = false;
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'landed'), 8000);
+    const it = getItem(item.id);
+    assert.match(it.message, /Saved 1 change\(s\)/);
+    assert.equal(it.saveId || it.id, item.id);
+    assert.equal(it.unconfirmedSend, false);
+    assert.equal(scriptFake.state.calls.filter((c) => c.action === 'saveExpenseEdit').length >= 2, true);
+  });
+
+  it('script route: lost reply then mismatch conflict → unsure (another phone changed values)', async () => {
+    setUseFastSave(false);
+    scriptFake.state.expenseEditConflictOnReplay = true;
+    scriptFake.state.expenseEditConflictMismatch = true;
+    scriptFake.state.dropReply = true;
+    const item = queueSave(transportEdit(5500));
+    await flushOutbox({ force: true });
+    scriptFake.state.dropReply = false;
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'check'), 8000);
+    assert.equal(getItem(item.id).message, EXPENSE_EDIT_UNSURE_MESSAGE);
+  });
+
+  it('fast route: lost reply then matching conflict → saved', async () => {
+    setUseFastSave(true);
+    fastFake.state.autoSyncMs = -1; // stay pending until we force refused on replay
+    fastFake.state.expenseEditConflictOnReplay = true;
+    fastFake.state.dropReply = true;
+    const item = queueSave(transportEdit(5500));
+    await flushOutbox({ force: true });
+    assert.equal(getItem(item.id).unconfirmedSend, true);
+    fastFake.state.dropReply = false;
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'landed'), 8000);
+    assert.match(getItem(item.id).message, /Saved 1 change\(s\)/);
+  });
+
+  it('fast route: lost reply then mismatch conflict → unsure', async () => {
+    setUseFastSave(true);
+    fastFake.state.autoSyncMs = -1;
+    fastFake.state.expenseEditConflictOnReplay = true;
+    fastFake.state.expenseEditConflictMismatch = true;
+    fastFake.state.dropReply = true;
+    const item = queueSave(transportEdit(5500));
+    await flushOutbox({ force: true });
+    fastFake.state.dropReply = false;
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'check'), 8000);
+    assert.equal(getItem(item.id).message, EXPENSE_EDIT_UNSURE_MESSAGE);
+  });
+
+  it('first-attempt conflict (got a reply) keeps Someone else changed message', async () => {
+    setUseFastSave(true);
+    fastFake.state.forceSync = 'refused';
+    fastFake.state.forceReason = 'conflict';
+    fastFake.state.forceResult = expenseEditConflictResult();
+    const item = queueSave(transportEdit(5500));
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'rejected'));
+    assert.equal(getItem(item.id).message, EXPENSE_EDIT_CONFLICT_MESSAGE);
+    assert.equal(getItem(item.id).unconfirmedSend || false, false);
+  });
+
+  it('expenseEditConflictsMatchRequest compares conflict.now to the edit', () => {
+    const it = { payload: transportEdit(5500).payload };
+    assert.equal(
+      expenseEditConflictsMatchRequest(it, [{ cell: 'T18', now: 'Bakery: Transport 5500' }]),
+      true
+    );
+    assert.equal(
+      expenseEditConflictsMatchRequest(it, [{ cell: 'T18', now: 'Bakery: Transport 9900' }]),
+      false
+    );
+  });
+});
+
 describe('fast-save refuse wording (conflict, tab_missing, codes)', () => {
   it('stale expense edit conflict shows plain reopen message, not the word conflict', async () => {
     setUseFastSave(true);
@@ -658,7 +768,7 @@ describe('fast-save refuse wording (conflict, tab_missing, codes)', () => {
     const item = queueSave(payloads().saveExpenseEdit);
     await settle((list) => list.some((x) => x.id === item.id && x.state === 'rejected'));
     const msg = getItem(item.id).message;
-    assert.equal(msg, 'Someone else changed these expenses. Open them again and try again.');
+    assert.equal(msg, EXPENSE_EDIT_CONFLICT_MESSAGE);
     assert.doesNotMatch(msg, /\bconflict\b/i);
     assert.doesNotMatch(msg, /BB88/);
   });

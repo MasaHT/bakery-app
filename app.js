@@ -4,7 +4,8 @@ import {
   APP_SHELL_VERSION,
   ALLOW_FAST_SAVE_PILOT,
   isFastSavePilotOn,
-  setFastSavePilot
+  setFastSavePilot,
+  applyPilotKillSwitch
 } from './config.js';
 import { malawiToday, dmy, addDays, dowOf, getPin, setPin, isValidPin, onWrongPin, onNetworkStatus, callApi, looksOffline, pruneLastReads } from './api.js';
 import { startOutbox, flushOutbox, onOutboxChange, visibleItems, dismiss, dismissFinished, retry, serverSaveOnce, stateLabel, statusLine, outboxHeading } from './outbox.js';
@@ -709,9 +710,9 @@ if (DATA_MODE === 'mock') {
 }
 // Rollback: if pilots are disabled for everyone, clear any old per-phone flag so
 // re-enabling later does not silently put this phone back on fast-save.
-if (!ALLOW_FAST_SAVE_PILOT) setFastSavePilot(false);
+applyPilotKillSwitch();
 applyFastSavePilotFromUrl();
-if (!ALLOW_FAST_SAVE_PILOT) setFastSavePilot(false);
+applyPilotKillSwitch();
 refreshPilotSign();
 initPilotBrandToggle();
 pruneLastReads();

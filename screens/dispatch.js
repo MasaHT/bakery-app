@@ -9,7 +9,7 @@ import {
   DISPLAY_NAMES
 } from '../config.js';
 import { callApi, malawiToday, dmy, dmyText, daySerial, getLastRead, saveLastRead } from '../api.js';
-import { queueSave, pendingFor, onOutboxChange, allItems, waitingText, statusLine as outboxStatusLine } from '../outbox.js';
+import { queueSave, pendingFor, onOutboxChange, allItems, waitingText, statusLine as outboxStatusLine, staffSafeText } from '../outbox.js';
 import { esc, num, setupDateControl, renderDayWarnings, getWho, onWhoChange, notifySaved, clearSaveToast } from '../app.js';
 
 function displayName(n) {
@@ -167,9 +167,9 @@ export async function mount(panel) {
     dpPending = pendingFor('dispatch', (x) => x.date === dpLoaded)[0] || null;
     const locked = !!dpPending || (S.counted && !el('correct').checked);
     el('warnings').innerHTML = [
-      S.windowNote ? `<p class="warn-banner">${esc(S.windowNote)}</p>` : '',
-      ...(S.problems || []).map((p) => `<p class="warn-banner">${esc(p)}</p>`),
-      ...(S.warnings || []).map((w) => `<p class="warn-banner">⚠ ${esc(w)} You can still save.</p>`)
+      S.windowNote ? `<p class="warn-banner">${esc(staffSafeText(S.windowNote))}</p>` : '',
+      ...(S.problems || []).map((p) => `<p class="warn-banner">${esc(staffSafeText(p))}</p>`),
+      ...(S.warnings || []).map((w) => `<p class="warn-banner">⚠ ${esc(staffSafeText(w))} You can still save.</p>`)
     ].join('');
 
     renderBack(S);

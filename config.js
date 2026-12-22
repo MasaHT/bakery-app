@@ -33,7 +33,7 @@ export let ALLOW_FAST_SAVE_PILOT = true;
 export function setAllowFastSavePilot(on) { ALLOW_FAST_SAVE_PILOT = !!on; }
 export const FAST_SAVE_PILOT_KEY = 'bakery.fastSave.pilot';
 /** Shell version shown next to the optional “Fast save on” pilot sign. */
-export const APP_SHELL_VERSION = 'v28';
+export const APP_SHELL_VERSION = 'v29';
 
 export function isFastSavePilotOn() {
   if (!ALLOW_FAST_SAVE_PILOT) return false;
@@ -45,6 +45,11 @@ export function setFastSavePilot(on) {
     if (on) localStorage.setItem(FAST_SAVE_PILOT_KEY, '1');
     else localStorage.removeItem(FAST_SAVE_PILOT_KEY);
   } catch (e) {}
+}
+
+/** Call on app open: when pilots are disabled for everyone, clear any stored per-phone flag. */
+export function applyPilotKillSwitch() {
+  if (!ALLOW_FAST_SAVE_PILOT) setFastSavePilot(false);
 }
 
 /** True when new saves should take the fast route (global switch or this phone’s pilot). */

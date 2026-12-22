@@ -1,6 +1,6 @@
 // Offline app-shell service worker for Jumlop Bakery Daily Entry.
 // Caches UI shell & lazy screen modules; never caches live API saves/reads.
-const CACHE_NAME = 'jumlop-bakery-shell-v28'; // v28: refuse wording (conflict, tab_missing, lockout visible); clear pilot on kill-switch; v27: pilot + Jan 2027 dates; v26–v23 earlier
+const CACHE_NAME = 'jumlop-bakery-shell-v29'; // v29: expense-edit conflict after lost reply → saved/unsure; v28: refuse wording + pilot clear; v27–v23 earlier
 
 // v48 SAFE_CACHE: only a good answer from our own site is ever kept, and when nothing is available we answer with a
 // plain "offline" response instead of nothing. To switch this off quickly: set SAFE_CACHE = false AND bump CACHE_NAME
