@@ -1029,15 +1029,17 @@ export async function mount(panel) {
   });
 
   const seen = {};
-  allItems().forEach((x) => { seen[x.id] = x.state; });
+  allItems().forEach((x) => { seen[x.id] = `${x.state}|${x.message || ''}`; });
   onOutboxChange((list) => {
     list.forEach((x) => {
+      const key = `${x.state}|${x.message || ''}`;
       const before = seen[x.id];
-      seen[x.id] = x.state;
-      if (x.screen !== 'wholesale' || before === x.state) return;
-      if (x.state !== 'landed' && x.state !== 'accepted' && x.state !== 'rejected' && x.state !== 'check' && x.state !== 'needs_check') return;
+      seen[x.id] = key;
+      if (x.screen !== 'wholesale' || before === key) return;
+      const waitingNote = x.state === 'waiting' && String(x.message || '').trim();
+      if (x.state !== 'landed' && x.state !== 'accepted' && x.state !== 'rejected' && x.state !== 'check' && x.state !== 'needs_check' && !waitingNote) return;
       if (!panel.isConnected) return;
-      const bad = x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check';
+      const bad = x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check' || waitingNote;
       // One latest state only — hide waiting green, success summary, and error together first.
       if (bad) clearSaveToast();
       el('saved').classList.remove('show');
@@ -1047,7 +1049,7 @@ export async function mount(panel) {
       el('wh-summary').classList.remove('show');
       el('wh-summary').textContent = '';
       const elx = bad ? el('form-err') : el('wh-summary');
-      elx.textContent = `${x.label}: ${statusLine(x)}`;
+      elx.textContent = waitingNote ? statusLine(x) : `${x.label}: ${statusLine(x)}`;
       elx.classList.add('show');
       if (x.state === 'landed' && x.action === 'saveEntryWithHandovers' && Number(x.payload?.cash) > 0 && x.meta?.shop) {
         cashLanded.add(x.date + '|' + x.meta.shop); // v48: a Cash save from this phone reached the sheet

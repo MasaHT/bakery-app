@@ -422,15 +422,17 @@ export async function mount(panel) {
   });
 
   const seen = {};
-  allItems().forEach((x) => { seen[x.id] = x.state; });
+  allItems().forEach((x) => { seen[x.id] = `${x.state}|${x.message || ''}`; });
   onOutboxChange((list) => {
     list.forEach((x) => {
+      const key = `${x.state}|${x.message || ''}`;
       const before = seen[x.id];
-      seen[x.id] = x.state;
-      if (x.screen !== 'dispatch' || before === x.state) return;
-      if (x.state !== 'landed' && x.state !== 'accepted' && x.state !== 'rejected' && x.state !== 'check' && x.state !== 'needs_check') return;
+      seen[x.id] = key;
+      if (x.screen !== 'dispatch' || before === key) return;
+      const waitingNote = x.state === 'waiting' && String(x.message || '').trim();
+      if (x.state !== 'landed' && x.state !== 'accepted' && x.state !== 'rejected' && x.state !== 'check' && x.state !== 'needs_check' && !waitingNote) return;
       if (!panel.isConnected || x.date !== el('date').value) return;
-      const bad = x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check';
+      const bad = x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check' || waitingNote;
       if (bad) clearSaveToast();
       el('save-msg').classList.remove('show');
       el('save-err').classList.remove('show');
@@ -442,7 +444,7 @@ export async function mount(panel) {
         Object.keys(x.payload.bananas || {}).forEach((k) => { if (x.payload.bananas[k] !== '') back['b|' + k] = x.payload.bananas[k]; });
         Object.keys(x.payload.usedDmg || {}).forEach((k) => { back['u|' + k] = x.payload.usedDmg[k]; });
       }
-      setTimeout(() => loadDispatch(true, { typed: back }), 0);
+      if (!waitingNote) setTimeout(() => loadDispatch(true, { typed: back }), 0);
     });
   });
 

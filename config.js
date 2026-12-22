@@ -33,7 +33,7 @@ export let ALLOW_FAST_SAVE_PILOT = true;
 export function setAllowFastSavePilot(on) { ALLOW_FAST_SAVE_PILOT = !!on; }
 export const FAST_SAVE_PILOT_KEY = 'bakery.fastSave.pilot';
 /** Shell version shown next to the optional “Fast save on” pilot sign. */
-export const APP_SHELL_VERSION = 'v27';
+export const APP_SHELL_VERSION = 'v28';
 
 export function isFastSavePilotOn() {
   if (!ALLOW_FAST_SAVE_PILOT) return false;

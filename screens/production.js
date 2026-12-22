@@ -434,15 +434,17 @@ export async function mount(panel) {
 
   // When a waiting save reaches the sheet (or is refused), say so here and refresh from the sheet.
   const seen = {};
-  allItems().forEach((x) => { seen[x.id] = x.state; });
+  allItems().forEach((x) => { seen[x.id] = `${x.state}|${x.message || ''}`; });
   onOutboxChange((list) => {
     list.forEach((x) => {
+      const key = `${x.state}|${x.message || ''}`;
       const before = seen[x.id];
-      seen[x.id] = x.state;
-      if (x.screen !== 'production' || before === x.state) return;
-      if (x.state !== 'landed' && x.state !== 'accepted' && x.state !== 'rejected' && x.state !== 'check' && x.state !== 'needs_check') return;
+      seen[x.id] = key;
+      if (x.screen !== 'production' || before === key) return;
+      const waitingNote = x.state === 'waiting' && String(x.message || '').trim();
+      if (x.state !== 'landed' && x.state !== 'accepted' && x.state !== 'rejected' && x.state !== 'check' && x.state !== 'needs_check' && !waitingNote) return;
       if (!panel.isConnected || x.date !== el('date').value) return;
-      const bad = x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check';
+      const bad = x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check' || waitingNote;
       if (bad) clearSaveToast();
       el('save-msg').classList.remove('show');
       el('save-err').classList.remove('show');
@@ -454,7 +456,7 @@ export async function mount(panel) {
         (x.payload.items || []).forEach((it) => ['day', 'night'].forEach((s) => { if (it[s] !== '' && it[s] != null) back['p|' + it.name + '|' + s] = it[s]; }));
         (x.payload.inputs || []).forEach((it) => ['day', 'night'].forEach((s) => { if (it[s] !== '' && it[s] != null) back['i|' + it.name + '|' + s] = it[s]; }));
       }
-      setTimeout(() => loadProduction(true, { typed: back }), 0);
+      if (!waitingNote) setTimeout(() => loadProduction(true, { typed: back }), 0);
     });
   });
 

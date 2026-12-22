@@ -9,7 +9,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { createScriptFake, createFastFake, closeServer, expenseInvalidRowsResult } from './fakes.mjs';
+import {
+  createScriptFake,
+  createFastFake,
+  closeServer,
+  expenseInvalidRowsResult,
+  tabMissingResult,
+  expenseEditConflictResult
+} from './fakes.mjs';
 import { resolveShotDir } from './shot-dir.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -159,6 +166,8 @@ beforeEach(async () => {
   fastFake.state.forceResult = null;
   fastFake.state.omitResult = false;
   fastFake.state.dropReply = false;
+  fastFake.state.lockedUntil = 0;
+  fastFake.state.fails = 0;
   if (page) await page.close().catch(() => {});
   page = await browser.newPage({
     viewport: { width: 390, height: 844 },
@@ -375,7 +384,7 @@ describe('E2E phone screens (fast-save)', () => {
 
   it('SW cache bump: waiting save still sends after update', async () => {
     const realSw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
-    const oldSw = realSw.replace(/jumlop-bakery-shell-v27/g, 'jumlop-bakery-shell-v26-e2e');
+    const oldSw = realSw.replace(/jumlop-bakery-shell-v28/g, 'jumlop-bakery-shell-v27-e2e');
     swOverride = oldSw;
 
     await page.goto(`${appUrl}/?mock=1`, { waitUntil: 'networkidle' });
@@ -494,5 +503,97 @@ describe('E2E per-phone pilot and January dates', () => {
     assert.equal(await page.locator('#dp-date').getAttribute('min'), '2026-11-17');
     await page.fill('#dp-date', '2027-01-01');
     assert.equal(await page.locator('#dp-date').inputValue(), '2027-01-01');
+  });
+});
+
+describe('E2E refuse wording (conflict, tab_missing, lockout)', () => {
+  it('1. stale expense edit shows plain conflict message', async () => {
+    await openExpenses();
+    const item = await page.evaluate(async () => {
+      const o = await import('./outbox.js');
+      return o.queueSave({
+        screen: 'expenses',
+        action: 'saveExpenseEdit',
+        payload: { date: '2026-12-20', rows: [{ row: 18, amount: 2000 }] },
+        label: 'Expense edit 20/12/2026 (1 change(s))',
+        date: '2026-12-20'
+      });
+    });
+    await waitOutbox((list) => list.some((x) => x.id === item.id && x.state === 'accepted'));
+    const id = item.id;
+    const row = fastFake.state.entries.get(id);
+    row.sync = 'refused';
+    row.reason = 'conflict';
+    row.result = expenseEditConflictResult();
+    await page.evaluate(async () => {
+      const o = await import('./outbox.js');
+      await o.flushOutbox({ force: true });
+    });
+    await waitOutbox((list) => list.some((x) => x.id === id && x.state === 'rejected'));
+    await page.waitForSelector('.outbox-item.st-rejected', { timeout: 5000 });
+    // Own screen shows full refusal under Save; switch tab so the bar also shows it.
+    await page.click('#tab-wholesale');
+    const bar = await page.locator('.outbox-item.st-rejected .ob-msg').innerText();
+    assert.match(bar, /Someone else changed these expenses/);
+    assert.doesNotMatch(bar, /\bconflict\b/i);
+    assert.doesNotMatch(bar, /BB88/);
+    await shot('e2e_phone_conflict_reopen.png');
+  });
+
+  it('2. tab_missing shows month-not-ready, not already in the sheet', async () => {
+    await page.click('#tab-production');
+    await page.locator('#panel-production').waitFor({ state: 'visible', timeout: 8000 });
+    const date = await page.locator('#pr-date').inputValue();
+    const item = await page.evaluate(async ({ date }) => {
+      const o = await import('./outbox.js');
+      return o.queueSave({
+        screen: 'production',
+        action: 'saveProduction',
+        payload: { date, items: [{ name: 'Baguma', day: 10 }], inputs: [], replace: false },
+        label: `Production ${date}`,
+        date
+      });
+    }, { date });
+    await waitOutbox((list) => list.some((x) => x.id === item.id && x.state === 'accepted'));
+    const id = item.id;
+    const row = fastFake.state.entries.get(id);
+    row.sync = 'refused';
+    row.reason = 'tab_missing';
+    row.result = tabMissingResult('JAN SALES', 'saveProduction');
+    await page.evaluate(async () => {
+      const o = await import('./outbox.js');
+      await o.flushOutbox({ force: true });
+    });
+    await waitOutbox((list) => list.some((x) => x.id === id && x.state === 'rejected'));
+    await page.waitForFunction(() => {
+      const err = document.querySelector('#pr-save-err');
+      return err && /month is not ready|Tell Masa/i.test(err.textContent || '');
+    }, { timeout: 5000 });
+    const err = await page.locator('#pr-save-err').innerText();
+    assert.match(err, /sheet for that month is not ready/);
+    assert.match(err, /Tell Masa/);
+    assert.doesNotMatch(err, /already in the sheet/i);
+    assert.doesNotMatch(err, /tab_missing|JAN SALES/);
+    await shot('e2e_phone_tab_missing.png');
+  });
+
+  it('3. PIN lockout shows Wait 10 min and keeps the save waiting', async () => {
+    // Same body as live server after 5 wrong PINs: 429 + { error: 'locked', retry_after_s: 600 }.
+    fastFake.state.lockedUntil = Date.now() + 10 * 60 * 1000;
+    fastFake.state.fails = 0;
+    await openExpenses();
+    await fillOneExpense();
+    await page.click('#exp-save-btn');
+    await waitOutbox((list) => list.some((x) => x.state === 'waiting' && /Wrong PIN too many times/.test(x.message || '')));
+    await page.waitForSelector('#outbox-bar .ob-msg, #exp-err.show', { timeout: 5000 });
+    const bar = await page.locator('#outbox-bar').innerText();
+    assert.match(bar, /Wrong PIN too many times\. Wait 10 min\./);
+    const items = await page.evaluate(async () => {
+      const o = await import('./outbox.js');
+      return o.allItems();
+    });
+    assert.ok(items.some((x) => x.state === 'waiting' && /Wait 10 min/.test(x.message || '')));
+    assert.equal(fastFake.state.calls.filter((c) => c.action === 'saveExpense').length >= 1, true);
+    await shot('e2e_phone_pin_lockout.png');
   });
 });

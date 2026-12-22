@@ -45,6 +45,9 @@ export function stateLabel(item) {
   return st || '';
 }
 
+/** Exact lockout line (server: 429, error locked, retry_after_s 600). */
+export const LOCKOUT_MESSAGE = 'Wrong PIN too many times. Wait 10 min.';
+
 /** One short line for a save’s latest state — never repeats the label inside the message. */
 export function statusLine(item) {
   const label = stateLabel(item);
@@ -54,8 +57,8 @@ export function statusLine(item) {
   const bare = label.replace(/\.$/, '');
   if (msg === label || msg === bare) return msg;
   if (msg.toLowerCase().startsWith(bare.toLowerCase())) return msg;
-  // Full outcome lines (Not all saved / Not saved) stand alone — do not prefix "Saved."
-  if (/^Not all saved\b|^Not saved:/i.test(msg)) return msg;
+  // Full outcome / PIN lines stand alone — do not prefix waiting/"Saved."
+  if (/^Not all saved\b|^Not saved:|^Wrong PIN too many times\b|^Waiting for the Family PIN\b|^Someone else changed\b/i.test(msg)) return msg;
   return `${label}. ${msg}`;
 }
 
@@ -200,6 +203,30 @@ export function retry(id) {
   flushOutbox({ force: true });
 }
 
+/** Sheet cell codes (BB88, AP409…) — never shown to staff; console only. */
+function looksLikeCellCode(tok) {
+  return /^[A-Z]{1,3}\d{1,4}$/i.test(String(tok || '').trim());
+}
+
+/** Raw snake_case reason / error codes — never shown to staff. */
+function looksLikeReasonCode(tok) {
+  const t = String(tok || '').trim();
+  return /^[a-z][a-z0-9_]*$/i.test(t) && !/\s/.test(t);
+}
+
+function logRefuseDetail(kind, value) {
+  try { console.info(`[bakery] ${kind}:`, value); } catch (e) {}
+}
+
+/** Drop cell codes and tidy spaces so staff never see BB88-style tokens. */
+export function staffSafeText(str) {
+  return String(str == null ? '' : str)
+    .replace(/\b[A-Z]{1,3}\d{1,4}\b/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,.;:])/g, '$1')
+    .trim();
+}
+
 // ---- Plain words when the server has no Apps Script result object (older server / reason only) ----
 export function reasonText(reason) {
   const r = String(reason || '').trim();
@@ -210,13 +237,23 @@ export function reasonText(reason) {
   }
   if (/expense_ledger_full/i.test(r)) return 'Expense list is full.';
   if (/already_counted|already counted/i.test(r)) return 'Already counted.';
-  if (/already_recorded|already recorded/i.test(r)) {
+  // Only this path uses “already in the sheet” — never as a fallthrough for unknown codes.
+  if (/already_recorded|already recorded|Those numbers are already recorded/i.test(r)) {
     return 'Not saved: these numbers are already in the sheet. Refresh, or tick Replace this day.';
   }
-  if (/tab_missing|no_tab_for_month|no wholesale tab/i.test(r)) return 'Month tab is missing.';
+  if (/tab_missing|no_tab_for_month|no wholesale tab/i.test(r)) {
+    return 'Not saved: the sheet for that month is not ready. Tell Masa.';
+  }
+  if (/^conflict$/i.test(r) || /\bconflict\b/i.test(r) && !/\s/.test(r)) {
+    return 'Someone else changed these expenses. Open them again and try again.';
+  }
   if (/needs_check/i.test(r)) return ''; // label already says "Ask Masa to check"
   if (/^refused$/i.test(r)) return 'The sheet did not accept it.';
-  return dmyText(r);
+  if (looksLikeReasonCode(r)) {
+    logRefuseDetail('refused reason', r);
+    return 'The sheet did not accept it. Tell Masa.';
+  }
+  return staffSafeText(dmyText(r));
 }
 
 function fieldLabel(field) {
@@ -296,21 +333,58 @@ function formatProductionKept(lines) {
   return parts.join(' ');
 }
 
-// ---- What the sheet said, in plain words (also used for fast-save `result`) ----
-function summarize(it, res) {
-  if (!res || !res.ok) {
-    if (it.action === 'saveEntryWithHandovers' && res && res.entry && res.entry.ok) {
-      return { state: 'landed', message: `Entry reached the sheet, but handovers did not save (${dmyText(res.handovers?.error || 'error')}). Enter the handover again.`, kept: keptWholesale(res) };
-    }
-    if (it.action === 'saveProduction') {
+/** Plain staff line for a refused result — never raw codes or cell refs. */
+function refusedFromResult(it, res) {
+  const err = String(res?.error || '').trim();
+  const note = String(res?.note || '').trim();
+  if (err) logRefuseDetail('refused error', err);
+  if (note) logRefuseDetail('refused note', note);
+  if (Array.isArray(res?.skipped) && res.skipped.some((t) => looksLikeCellCode(t))) {
+    logRefuseDetail('refused skipped cells', res.skipped);
+  }
+
+  if (/^conflict$/i.test(err) || (it.action === 'saveExpenseEdit' && /^conflict$/i.test(err))) {
+    return { state: 'rejected', message: 'Someone else changed these expenses. Open them again and try again.', kept: [] };
+  }
+  if (/tab_missing|no_tab_for_month/i.test(err)) {
+    return { state: 'rejected', message: 'Not saved: the sheet for that month is not ready. Tell Masa.', kept: [] };
+  }
+
+  if (it.action === 'saveEntryWithHandovers' && res && res.entry && res.entry.ok) {
+    const hoErr = res.handovers?.error;
+    if (hoErr) logRefuseDetail('handover error', hoErr);
+    const hoPlain = looksLikeReasonCode(hoErr) ? 'error' : staffSafeText(dmyText(hoErr || 'error'));
+    return { state: 'landed', message: `Entry reached the sheet, but handovers did not save (${hoPlain}). Enter the handover again.`, kept: keptWholesale(res) };
+  }
+
+  if (it.action === 'saveProduction') {
+    // Bug that showed tab_missing as “already in the sheet”: every failed production
+    // used that line. Only use it when the error clearly means already recorded.
+    if (/already_recorded|already recorded|Those numbers are already recorded/i.test(err)) {
       const raw = Array.isArray(res?.skipped) ? res.skipped : [];
       const named = productionSkippedPlain(it, raw);
       let msg = 'Not saved: these numbers are already in the sheet. Refresh, or tick Replace this day.';
       if (named.length) msg += ` (${named.join(', ')})`;
-      return { state: 'rejected', message: msg, kept: named.length ? named : raw.map(String) };
+      return { state: 'rejected', message: msg, kept: named };
     }
-    const kept = Array.isArray(res?.skipped) ? res.skipped.map(String) : [];
-    return { state: 'rejected', message: dmyText(res?.error || 'The sheet did not accept it.'), kept };
+    return { state: 'rejected', message: reasonText(err || note), kept: [] };
+  }
+
+  // Prefer a human note only when it is not a raw code (and strip any cell codes).
+  if (note && !looksLikeReasonCode(note)) {
+    const plain = staffSafeText(dmyText(note));
+    if (plain) return { state: 'rejected', message: plain, kept: [] };
+  }
+  if (err && !looksLikeReasonCode(err)) {
+    return { state: 'rejected', message: staffSafeText(dmyText(err)), kept: [] };
+  }
+  return { state: 'rejected', message: reasonText(err || note), kept: [] };
+}
+
+// ---- What the sheet said, in plain words (also used for fast-save `result`) ----
+function summarize(it, res) {
+  if (!res || !res.ok) {
+    return refusedFromResult(it, res);
   }
   switch (it.action) {
     case 'saveProduction': {
@@ -562,8 +636,11 @@ async function runFlush(opts) {
         }
         if (res && res.error === 'wrong_pin') { update(it.id, { state: 'waiting', message: 'Waiting for the Family PIN.' }); break; }
         if (res && res.error === 'locked') {
+          // Server: 429 + { error: 'locked', retry_after_s: 600 } (10 min). Keep save queued.
           const waitS = Math.max(1, Number(res.retry_after_s) || 600);
-          update(it.id, { state: 'waiting', message: `Wrong PIN too many times. Wait ${Math.ceil(waitS / 60)} min.` });
+          const mins = Math.max(1, Math.ceil(waitS / 60));
+          const lockMsg = mins === 10 ? LOCKOUT_MESSAGE : `Wrong PIN too many times. Wait ${mins} min.`;
+          update(it.id, { state: 'waiting', message: lockMsg });
           backoffMs = waitS * 1000;
           nextTry = Date.now() + backoffMs;
           registerSync();
@@ -645,8 +722,10 @@ async function pollAccepted(opts = {}) {
     }
     if (res && res.error === 'locked') {
       const waitS = Math.max(1, Number(res.retry_after_s) || 600);
+      const mins = Math.max(1, Math.ceil(waitS / 60));
+      const lockMsg = mins === 10 ? LOCKOUT_MESSAGE : `Wrong PIN too many times. Wait ${mins} min.`;
       batch.forEach((it) => update(it.id, {
-        message: `Wrong PIN too many times. Wait ${Math.ceil(waitS / 60)} min.`,
+        message: lockMsg,
         nextPollAt: Date.now() + waitS * 1000
       }));
       break;

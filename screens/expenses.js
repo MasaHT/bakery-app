@@ -417,12 +417,13 @@ export async function mount(panel) {
   }
 
   const seen = {};
-  allItems().forEach((x) => { seen[x.id] = x.state; });
+  allItems().forEach((x) => { seen[x.id] = `${x.state}|${x.message || ''}`; });
   onOutboxChange((list) => {
     list.forEach((x) => {
+      const key = `${x.state}|${x.message || ''}`;
       const before = seen[x.id];
-      seen[x.id] = x.state;
-      if (x.screen !== 'expenses' || before === x.state || !panel.isConnected) return;
+      seen[x.id] = key;
+      if (x.screen !== 'expenses' || before === key || !panel.isConnected) return;
       if (x.state === 'landed' || x.state === 'accepted') {
         // One latest state only — clear any earlier red line for this save.
         el('err').classList.remove('show');
@@ -431,6 +432,12 @@ export async function mount(panel) {
         el('status').style.display = 'block';
         const fixBtn = el('warn').dataset.item === x.id ? el('warn-fix') : null;
         if (fixBtn && x.state === 'landed') fixBtn.hidden = false;
+      } else if (x.state === 'waiting' && String(x.message || '').trim()) {
+        clearSaveToast();
+        el('status').style.display = 'none';
+        el('status').textContent = '';
+        el('err').textContent = statusLine(x);
+        el('err').classList.add('show');
       } else if (x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check') {
         // Clear the green “Saved / waiting” line and toast so staff only see the problem.
         clearSaveToast();

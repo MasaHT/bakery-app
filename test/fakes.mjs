@@ -144,6 +144,28 @@ export function dispatchAlreadyCountedResult(name = 'Pascal') {
   return { ok: false, error: `This day is already counted by ${name}.` };
 }
 
+/** Fast-save server shape: missing month tab (805e77b). */
+export function tabMissingResult(tab = 'JAN SALES', action = 'saveProduction') {
+  return {
+    ok: false,
+    error: 'tab_missing',
+    note: `${tab} was not found. Nothing was written.`,
+    tab,
+    action
+  };
+}
+
+/** Fast-save server shape: stale expense edit (805e77b). */
+export function expenseEditConflictResult() {
+  return {
+    ok: false,
+    error: 'conflict',
+    note: 'Someone changed these expenses after you opened them (BB88).',
+    conflicts: [{ cell: 'BB88', field: 'amount' }],
+    action: 'saveExpenseEdit'
+  };
+}
+
 /**
  * Production success with some cells kept.
  * Real script skips only cells that already hold a number — never a blank.

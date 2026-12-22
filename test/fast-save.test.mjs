@@ -12,7 +12,9 @@ import {
   sentBackAllRefusedResult,
   expenseInvalidRowsResult,
   productionAlreadyRecordedResult,
-  dispatchAlreadyCountedResult
+  dispatchAlreadyCountedResult,
+  tabMissingResult,
+  expenseEditConflictResult
 } from './fakes.mjs';
 
 installHarness();
@@ -49,7 +51,9 @@ import {
   currentRoute,
   outboxHeading,
   blockedByEarlier,
-  pollDelay
+  pollDelay,
+  LOCKOUT_MESSAGE,
+  staffSafeText
 } from '../outbox.js';
 
 const PIN = '123456';
@@ -458,7 +462,10 @@ describe('wrong PIN and lockout', () => {
     const item = queueSave(payloads().saveExpense);
     await flushOutbox({ force: true });
     await new Promise((r) => setTimeout(r, 50));
-    assert.match(getItem(item.id).message || '', /Wait/i);
+    const it = getItem(item.id);
+    assert.equal(it.state, 'waiting');
+    assert.equal(it.message, LOCKOUT_MESSAGE);
+    assert.equal(statusLine(it), LOCKOUT_MESSAGE);
   });
 });
 
@@ -514,6 +521,16 @@ describe('heading and reason text', () => {
   it('maps stock_left reason to Sent back All wording', () => {
     assert.match(reasonText('stock_left_not_zero'), /Not all saved\. Sent back All was not saved/);
     assert.match(reasonText('already_recorded'), /Not saved: these numbers are already in the sheet/);
+  });
+
+  it('tab_missing and conflict have plain staff wording; unknown codes never say already in the sheet', () => {
+    assert.equal(reasonText('tab_missing'), 'Not saved: the sheet for that month is not ready. Tell Masa.');
+    assert.equal(reasonText('conflict'), 'Someone else changed these expenses. Open them again and try again.');
+    const unknown = reasonText('brand_new_server_code');
+    assert.doesNotMatch(unknown, /already in the sheet/i);
+    assert.doesNotMatch(unknown, /brand_new_server_code/);
+    assert.match(unknown, /Tell Masa|did not accept/i);
+    assert.doesNotMatch(staffSafeText('Cell BB88 and AP409 done'), /BB88|AP409/);
   });
 
   it('pollDelay caps at 30s so pending entries keep getting /api/status', () => {
@@ -597,6 +614,19 @@ describe('per-phone fast-save pilot', () => {
     assert.equal(currentRoute(), 'fast');
   });
 
+  it('rollback clears stored pilot so re-enable does not revive it', () => {
+    setUseFastSave(false);
+    setFastSavePilot(true);
+    assert.equal(localStorage.getItem('bakery.fastSave.pilot'), '1');
+    setAllowFastSavePilot(false);
+    // App boot clears the flag when pilots are disabled (same call as app.js).
+    setFastSavePilot(false);
+    assert.equal(localStorage.getItem('bakery.fastSave.pilot'), null);
+    setAllowFastSavePilot(true);
+    assert.equal(isFastSavePilotOn(), false);
+    assert.equal(currentRoute(), 'script');
+  });
+
   it('switching pilot with saves queued keeps each stamped route; nothing hits both', async () => {
     setUseFastSave(false);
     setFastSavePilot(false);
@@ -616,6 +646,48 @@ describe('per-phone fast-save pilot', () => {
     assert.equal(getItem(fastItem.id).route, 'fast');
     assert.equal(fastFake.state.calls.some((c) => c.action === 'saveExpense'), false);
     assert.equal(scriptFake.state.calls.some((c) => c.action === 'saveProduction'), false);
+  });
+});
+
+describe('fast-save refuse wording (conflict, tab_missing, codes)', () => {
+  it('stale expense edit conflict shows plain reopen message, not the word conflict', async () => {
+    setUseFastSave(true);
+    fastFake.state.forceSync = 'refused';
+    fastFake.state.forceReason = 'conflict';
+    fastFake.state.forceResult = expenseEditConflictResult();
+    const item = queueSave(payloads().saveExpenseEdit);
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'rejected'));
+    const msg = getItem(item.id).message;
+    assert.equal(msg, 'Someone else changed these expenses. Open them again and try again.');
+    assert.doesNotMatch(msg, /\bconflict\b/i);
+    assert.doesNotMatch(msg, /BB88/);
+  });
+
+  it('tab_missing is not “already in the sheet” (was wrong fallthrough on production)', async () => {
+    setUseFastSave(true);
+    fastFake.state.forceSync = 'refused';
+    fastFake.state.forceReason = 'tab_missing';
+    fastFake.state.forceResult = tabMissingResult('JAN SALES', 'saveProduction');
+    const item = queueSave(payloads().saveProduction);
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'rejected'));
+    const msg = getItem(item.id).message;
+    assert.equal(msg, 'Not saved: the sheet for that month is not ready. Tell Masa.');
+    assert.doesNotMatch(msg, /already in the sheet/i);
+    assert.doesNotMatch(msg, /tab_missing/);
+    assert.doesNotMatch(msg, /JAN SALES/);
+  });
+
+  it('unrecognised reason with production result never falls through to already in the sheet', async () => {
+    setUseFastSave(true);
+    fastFake.state.forceSync = 'refused';
+    fastFake.state.forceReason = 'weird_new_reason';
+    fastFake.state.forceResult = { ok: false, error: 'weird_new_reason', skipped: ['BB88'] };
+    const item = queueSave(payloads().saveProduction);
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'rejected'));
+    const msg = getItem(item.id).message;
+    assert.doesNotMatch(msg, /already in the sheet/i);
+    assert.doesNotMatch(msg, /weird_new_reason/);
+    assert.doesNotMatch(msg, /BB88/);
   });
 });
 

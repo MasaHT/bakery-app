@@ -501,12 +501,16 @@ function renderOutbox() {
       // On the save’s own open screen the full text lives under Save. In the bar: label + state only.
       // If that screen is not open, refusal / needs-check / check must still be readable here.
       const problem = x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check';
+      const waitingNote = (x.state === 'waiting' || x.state === 'sending') && String(x.message || '').trim();
       const onOwnScreen = activeTab === x.screen;
       let extra = '';
-      if (problem && !onOwnScreen) {
+      // Waiting notes (PIN lockout) always show here — screens only update on state change.
+      // Refusal / check text shows when that screen is closed.
+      if (waitingNote || (problem && !onOwnScreen)) {
         const full = statusLine(x);
         const label = stateLabel(x);
         extra = full === label ? '' : full.replace(new RegExp('^' + label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\.?\\s*'), '');
+        if (!extra && waitingNote) extra = String(x.message).trim();
       }
       return `
       <div class="outbox-item st-${esc(x.state)}">
@@ -703,7 +707,11 @@ if (DATA_MODE === 'mock') {
 } else {
   modePill.hidden = true;
 }
+// Rollback: if pilots are disabled for everyone, clear any old per-phone flag so
+// re-enabling later does not silently put this phone back on fast-save.
+if (!ALLOW_FAST_SAVE_PILOT) setFastSavePilot(false);
 applyFastSavePilotFromUrl();
+if (!ALLOW_FAST_SAVE_PILOT) setFastSavePilot(false);
 refreshPilotSign();
 initPilotBrandToggle();
 pruneLastReads();
