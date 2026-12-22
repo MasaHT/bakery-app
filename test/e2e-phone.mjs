@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { createScriptFake, createFastFake, closeServer, sentBackAllRefusedResult } from './fakes.mjs';
+import { createScriptFake, createFastFake, closeServer, expenseInvalidRowsResult } from './fakes.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -61,13 +61,10 @@ function serveApp() {
 
 async function wireFastSave() {
   await page.evaluate(async ({ fastUrl, scriptUrl }) => {
-    sessionStorage.setItem('bakery.test.fast', '1');
-    sessionStorage.setItem('bakery.test.fastUrl', fastUrl);
-    sessionStorage.setItem('bakery.test.scriptUrl', scriptUrl);
     const config = await import('./config.js');
     config.setUseFastSave(true);
     const api = await import('./api.js');
-    api.setTestWriteTargets({ fastUrl, scriptUrl });
+    api.setTestWriteTargets({ fastUrl, scriptUrl, useFastSave: true });
     api.setPin('123456');
   }, { fastUrl, scriptUrl });
 }
@@ -202,14 +199,18 @@ describe('E2E phone screens (fast-save)', () => {
     const id = items.find((x) => x.state === 'accepted').id;
     const row = fastFake.state.entries.get(id);
     row.sync = 'refused';
-    row.reason = 'stock_left_not_zero';
-    row.result = { ok: false, error: 'All not saved: Stock left is already in the sheet for Baguma. Use Replace this day.' };
+    row.reason = 'invalid_expense_rows';
+    row.result = expenseInvalidRowsResult('1 (positive amount)');
     await waitOutbox((list) => list.some((x) => x.id === id && x.state === 'rejected'));
     await page.waitForSelector('.outbox-item.st-rejected', { timeout: 5000 });
+    // One latest state: red only — green status box must be gone.
+    assert.equal(await page.locator('#exp-status').evaluate((el) => getComputedStyle(el).display), 'none');
+    assert.ok(await page.locator('#exp-err.show').count());
+    assert.match(await page.locator('#exp-err').innerText(), /Did not save|Fix and resend/i);
     await shot('e2e_phone_refused.png');
     assert.match(
-      await page.locator('.outbox-item.st-rejected .ob-msg').innerText(),
-      /Stock left is already in the sheet/
+      await page.locator('.outbox-item.st-rejected').innerText(),
+      /Invalid expense rows|Did not save/
     );
     await page.click(`[data-ob-fix="${id}"]`);
     await page.waitForSelector('#panel-expenses:not([hidden])', { timeout: 5000 });
@@ -221,7 +222,7 @@ describe('E2E phone screens (fast-save)', () => {
     await shot('e2e_phone_fix_resend_synced.png');
   });
 
-  it('needs_check shows Ask Masa and does not auto-resend', async () => {
+  it('needs_check shows Ask Masa once and does not auto-resend', async () => {
     fastFake.state.forceSync = 'needs_check';
     fastFake.state.forceReason = 'needs_check';
     await openExpenses();
@@ -230,6 +231,11 @@ describe('E2E phone screens (fast-save)', () => {
     await page.click('#exp-save-btn');
     await waitOutbox((list) => list.some((x) => x.state === 'needs_check'));
     await page.waitForSelector('.outbox-item.st-needs_check', { timeout: 5000 });
+    const line = await page.locator('.outbox-item.st-needs_check').innerText();
+    assert.equal((line.match(/Ask Masa/g) || []).length, 1);
+    assert.equal(await page.locator('#exp-status').evaluate((el) => getComputedStyle(el).display), 'none');
+    assert.match(await page.locator('#exp-err.show').innerText(), /Ask Masa to check/);
+    assert.equal(((await page.locator('#exp-err').innerText()).match(/Ask Masa/g) || []).length, 1);
     await shot('e2e_phone_needs_check.png');
     const calls = fastFake.state.calls.length;
     await page.waitForTimeout(200);
@@ -296,10 +302,8 @@ describe('E2E phone screens (fast-save)', () => {
     assert.equal(await page.locator(`.outbox-item`).count(), 0);
     const row = fastFake.state.entries.get(id);
     row.sync = 'refused';
-    row.reason = 'stock_left_not_zero';
-    row.result = sentBackAllRefusedResult(['Baguma']);
-    // action is saveExpense — use a refused expense-shaped result for wording
-    row.result = { ok: false, error: 'All not saved: Stock left is already in the sheet for Baguma. Use Replace this day.' };
+    row.reason = 'invalid_expense_rows';
+    row.result = expenseInvalidRowsResult('1 (positive amount)');
     await page.evaluate(async () => {
       const o = await import('./outbox.js');
       await o.flushOutbox({ force: true });
@@ -311,7 +315,7 @@ describe('E2E phone screens (fast-save)', () => {
 
   it('SW cache bump: waiting save still sends after update', async () => {
     const realSw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
-    const oldSw = realSw.replace(/jumlop-bakery-shell-v24/g, 'jumlop-bakery-shell-v23-e2e');
+    const oldSw = realSw.replace(/jumlop-bakery-shell-v25/g, 'jumlop-bakery-shell-v24-e2e');
     swOverride = oldSw;
 
     await page.goto(`${appUrl}/?mock=1`, { waitUntil: 'networkidle' });

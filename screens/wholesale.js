@@ -13,8 +13,8 @@ import {
   SENT_BACK_FROM
 } from '../config.js';
 import { callApi, malawiToday, dmy, dmyText, getLastRead, saveLastRead, looksOffline, REPORT_STALE_KEY } from '../api.js';
-import { queueSave, onOutboxChange, allItems, waitingText, stateLabel } from '../outbox.js';
-import { esc, kw, setupDateControl, renderDayWarnings, getWho, notifySaved } from '../app.js';
+import { queueSave, onOutboxChange, allItems, waitingText, statusLine } from '../outbox.js';
+import { esc, kw, setupDateControl, renderDayWarnings, getWho, notifySaved, clearSaveToast } from '../app.js';
 
 function displayName(n) {
   return DISPLAY_NAMES[n] || n;
@@ -1038,8 +1038,16 @@ export async function mount(panel) {
       if (x.state !== 'landed' && x.state !== 'accepted' && x.state !== 'rejected' && x.state !== 'check' && x.state !== 'needs_check') return;
       if (!panel.isConnected) return;
       const bad = x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check';
+      // One latest state only — hide waiting green, success summary, and error together first.
+      if (bad) clearSaveToast();
+      el('saved').classList.remove('show');
+      el('saved').textContent = '';
+      el('form-err').classList.remove('show');
+      el('form-err').textContent = '';
+      el('wh-summary').classList.remove('show');
+      el('wh-summary').textContent = '';
       const elx = bad ? el('form-err') : el('wh-summary');
-      elx.textContent = `${x.label}: ${stateLabel(x)}.${x.message ? ' ' + x.message : ''}`;
+      elx.textContent = `${x.label}: ${statusLine(x)}`;
       elx.classList.add('show');
       if (x.state === 'landed' && x.action === 'saveEntryWithHandovers' && Number(x.payload?.cash) > 0 && x.meta?.shop) {
         cashLanded.add(x.date + '|' + x.meta.shop); // v48: a Cash save from this phone reached the sheet

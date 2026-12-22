@@ -111,7 +111,7 @@ export function scriptResult(action, payload) {
   }
 }
 
-/** Same wording the live mock / Apps Script path uses for Sent back All refused. */
+/** Same wording the live mock / Apps Script path uses for Sent back All refused (Wholesale only). */
 export function sentBackAllRefusedResult(products = ['Baguma']) {
   return {
     ok: true,
@@ -123,6 +123,30 @@ export function sentBackAllRefusedResult(products = ['Baguma']) {
     handovers: { saved: [], alreadySaved: [] },
     entry: { ok: true, rows: 0 }
   };
+}
+
+/** Expense refusal staff see today (Fix and resend path). */
+export function expenseInvalidRowsResult(detail = '1 (positive amount)') {
+  return { ok: false, error: `Invalid expense rows: ${detail}` };
+}
+
+/** Production blanks-only refusal when the sheet already has numbers. */
+export function productionAlreadyRecordedResult(skipped = ['Baguma|day']) {
+  return {
+    ok: false,
+    error: 'Those numbers are already recorded. Tick Replace this day to overwrite.',
+    skipped
+  };
+}
+
+/** Dispatch count refusal when the day is already counted. */
+export function dispatchAlreadyCountedResult(name = 'Pascal') {
+  return { ok: false, error: `This day is already counted by ${name}.` };
+}
+
+/** Production success with some cells kept (sheet already had a number). */
+export function productionKeptResult(written = ['Baguma|day'], skipped = ['Baguma|night']) {
+  return { ok: true, written, skipped };
 }
 
 function entryPayload(row) {

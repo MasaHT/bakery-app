@@ -3,9 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test/fast-save.test.mjs test/e2e-phone.mjs",
+    "test": "node --test test/fast-save.test.mjs test/e2e-phone.mjs test/e2e-screens.mjs",
     "test:unit": "node --test test/fast-save.test.mjs",
-    "test:e2e": "node --test test/e2e-phone.mjs",
+    "test:e2e": "node --test test/e2e-phone.mjs test/e2e-screens.mjs",
     "screenshots": "node test/screenshots.mjs"
   },
   "devDependencies": {

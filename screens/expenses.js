@@ -6,9 +6,9 @@ import {
   EXPENSE_EDIT_DAYS_BACK
 } from '../config.js';
 import { callApi, malawiToday, dmy, dmyText, daySerial } from '../api.js';
-import { queueSave, onOutboxChange, allItems, getItem, pendingFor, waitingText, stateLabel, TEXT } from '../outbox.js';
+import { queueSave, onOutboxChange, allItems, getItem, pendingFor, waitingText, statusLine, TEXT } from '../outbox.js';
 import { warnField, clearWarns } from '../warn.js';
-import { esc, kw, setupDateControl, renderDayWarnings, getWho, onWhoChange, notifySaved } from '../app.js';
+import { esc, kw, setupDateControl, renderDayWarnings, getWho, onWhoChange, notifySaved, clearSaveToast } from '../app.js';
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 .,'&()\/-]*$/;
 
@@ -424,14 +424,21 @@ export async function mount(panel) {
       seen[x.id] = x.state;
       if (x.screen !== 'expenses' || before === x.state || !panel.isConnected) return;
       if (x.state === 'landed' || x.state === 'accepted') {
-        el('status').textContent = `${x.label}: ${stateLabel(x)}.${x.message ? ' ' + x.message : ''}`;
+        // One latest state only — clear any earlier red line for this save.
+        el('err').classList.remove('show');
+        el('err').textContent = '';
+        el('status').textContent = `${x.label}: ${statusLine(x)}`;
         el('status').style.display = 'block';
         const fixBtn = el('warn').dataset.item === x.id ? el('warn-fix') : null;
         if (fixBtn && x.state === 'landed') fixBtn.hidden = false;
       } else if (x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check') {
+        // Clear the green “Saved / waiting” line and toast so staff only see the problem.
+        clearSaveToast();
+        el('status').style.display = 'none';
+        el('status').textContent = '';
         el('err').textContent = /Invalid expense rows/.test(x.message || '')
           ? `${x.label}: ${TEXT.rejected}. Kept on this phone. Tap Fix and resend.`
-          : `${x.label}: ${stateLabel(x)}. ${x.message || ''}`.trim();
+          : `${x.label}: ${statusLine(x)}`;
         el('err').classList.add('show');
       }
     });

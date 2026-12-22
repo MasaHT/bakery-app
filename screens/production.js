@@ -6,8 +6,8 @@ import {
   DISPLAY_NAMES
 } from '../config.js';
 import { callApi, malawiToday, dmy, dmyText, getLastRead, saveLastRead } from '../api.js';
-import { queueSave, pendingFor, onOutboxChange, allItems, waitingText, stateLabel } from '../outbox.js';
-import { esc, kw, num, setupDateControl, renderDayWarnings, notifySaved } from '../app.js';
+import { queueSave, pendingFor, onOutboxChange, allItems, waitingText, statusLine } from '../outbox.js';
+import { esc, kw, num, setupDateControl, renderDayWarnings, notifySaved, clearSaveToast } from '../app.js';
 
 function displayName(n) {
   return DISPLAY_NAMES[n] || n;
@@ -443,7 +443,10 @@ export async function mount(panel) {
       if (x.state !== 'landed' && x.state !== 'accepted' && x.state !== 'rejected' && x.state !== 'check' && x.state !== 'needs_check') return;
       if (!panel.isConnected || x.date !== el('date').value) return;
       const bad = x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check';
-      el(bad ? 'save-err' : 'save-msg').textContent = `${stateLabel(x)}${x.message ? ': ' + x.message : ''}`;
+      if (bad) clearSaveToast();
+      el('save-msg').classList.remove('show');
+      el('save-err').classList.remove('show');
+      el(bad ? 'save-err' : 'save-msg').textContent = statusLine(x);
       el(bad ? 'save-err' : 'save-msg').classList.add('show');
       // A refused save puts its numbers back in the boxes so they can be fixed and saved again.
       const back = {};

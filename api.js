@@ -235,13 +235,17 @@ export const WRITE_ACTIONS = new Set([
 let testWriteUrl = null;
 let testFastSaveUrl = null;
 export function setTestWriteTargets(opts = {}) {
-  testWriteUrl = opts.scriptUrl == null ? testWriteUrl : opts.scriptUrl;
-  testFastSaveUrl = opts.fastUrl == null ? testFastSaveUrl : opts.fastUrl;
+  if ('scriptUrl' in opts) testWriteUrl = opts.scriptUrl || null;
+  if ('fastUrl' in opts) testFastSaveUrl = opts.fastUrl || null;
   try {
     if (typeof sessionStorage !== 'undefined') {
       if (testFastSaveUrl) sessionStorage.setItem('bakery.test.fastUrl', testFastSaveUrl);
+      else sessionStorage.removeItem('bakery.test.fastUrl');
       if (testWriteUrl) sessionStorage.setItem('bakery.test.scriptUrl', testWriteUrl);
-      sessionStorage.setItem('bakery.test.fast', '1');
+      else sessionStorage.removeItem('bakery.test.scriptUrl');
+      // useFastSave:false = switch-off / script-only tests (do not stamp bakery.test.fast).
+      if (opts.useFastSave === false) sessionStorage.removeItem('bakery.test.fast');
+      else if (opts.useFastSave === true || testFastSaveUrl) sessionStorage.setItem('bakery.test.fast', '1');
     }
   } catch (e) {}
 }
@@ -380,7 +384,8 @@ export async function callApi(action, payload = {}, opts = {}) {
     reportNetwork(false);
     throw new NotSentError();
   }
-  if (DATA_MODE === 'mock' && !testWriteUrl) {
+  // Practice (?mock=1): reads always use the local mock. A test write fake only redirects writes.
+  if (DATA_MODE === 'mock' && !(isWrite && testWriteUrl)) {
     if (!mockModPromise) mockModPromise = import('./mock.js');
     const mock = await mockModPromise;
     const res = await mock.runMock(action, payload, pin, opts.saveId);
@@ -397,7 +402,7 @@ export async function callApi(action, payload = {}, opts = {}) {
   const bodyText = JSON.stringify(opts.saveId ? { action, payload, pin, saveId: opts.saveId } : { action, payload, pin });
   const timeoutMs = isWrite ? TIMEOUT_WRITE_MS : TIMEOUT_READ_MS;
   const maxAttempts = isWrite ? 1 : 1 + READ_RETRIES;
-  const url = isWrite ? scriptWriteUrl() : (testWriteUrl || API_URL);
+  const url = isWrite ? scriptWriteUrl() : API_URL;
 
   let lastErr = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {

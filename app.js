@@ -1,6 +1,6 @@
 import { DATA_MODE, WHO_QUICK_NAMES } from './config.js';
 import { malawiToday, dmy, addDays, dowOf, getPin, setPin, isValidPin, onWrongPin, onNetworkStatus, callApi, looksOffline, pruneLastReads } from './api.js';
-import { startOutbox, flushOutbox, onOutboxChange, visibleItems, dismiss, dismissFinished, retry, serverSaveOnce, stateLabel, outboxHeading } from './outbox.js';
+import { startOutbox, flushOutbox, onOutboxChange, visibleItems, dismiss, dismissFinished, retry, serverSaveOnce, stateLabel, statusLine, outboxHeading } from './outbox.js';
 
 const WHO_STORAGE_KEY = 'bakery.who';
 const TAB_STORAGE_KEY = 'bakery.tab';
@@ -73,6 +73,13 @@ export function notifySaved(message) {
   try {
     if (navigator.vibrate) navigator.vibrate(40);
   } catch (e) {}
+}
+
+/** Drop the green toast when a later state (refuse / check) replaces “Saved on this phone”. */
+export function clearSaveToast() {
+  const el = document.getElementById('save-toast');
+  if (el) el.classList.remove('show');
+  clearTimeout(toastTimer);
 }
 
 function updateWhoBar() {
@@ -482,7 +489,12 @@ function renderOutbox() {
       <div class="outbox-item st-${esc(x.state)}">
         <strong>${esc(x.label)}</strong> · <span class="ob-state">${esc(stateLabel(x))}</span>
         <small> (kept on phone ${esc(x.savedAtLabel || '')})</small>
-        ${x.message ? `<span class="ob-msg">${esc(x.message)}</span>` : ''}
+        ${(() => {
+          const full = statusLine(x);
+          const label = stateLabel(x);
+          const extra = full === label ? '' : full.replace(new RegExp('^' + label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\.?\\s*'), '');
+          return extra ? `<span class="ob-msg">${esc(extra)}</span>` : '';
+        })()}
         ${x.state === 'landed' || x.state === 'accepted' || x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check' ? `<div class="ob-actions">
           ${x.state === 'check' && (x.route === 'fast' || serverSaveOnce()) ? `<button type="button" data-ob-retry="${esc(x.id)}">Send again</button>` : ''}
           ${x.state === 'rejected' && x.screen === 'expenses' && Array.isArray(x.payload?.expenses) ? `<button type="button" data-ob-fix="${esc(x.id)}">Fix and resend</button>` : ''}

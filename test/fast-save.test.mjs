@@ -5,7 +5,15 @@
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { installHarness, setOnline, waitFor, samplePayloads } from './harness.mjs';
-import { createScriptFake, createFastFake, closeServer, sentBackAllRefusedResult } from './fakes.mjs';
+import {
+  createScriptFake,
+  createFastFake,
+  closeServer,
+  sentBackAllRefusedResult,
+  expenseInvalidRowsResult,
+  productionAlreadyRecordedResult,
+  dispatchAlreadyCountedResult
+} from './fakes.mjs';
 
 installHarness();
 
@@ -25,6 +33,8 @@ import {
   dismiss,
   retry,
   reasonText,
+  statusLine,
+  stateLabel,
   currentRoute,
   outboxHeading,
   blockedByEarlier
@@ -164,7 +174,7 @@ describe('fast-save statuses', () => {
     assert.ok(fastFake.state.statusCalls.some((c) => (c.entry_ids || []).length >= 1));
   });
 
-  it('refused with result uses today’s Sent back All wording', async () => {
+  it('wholesale refused uses today’s Sent back All wording', async () => {
     setUseFastSave(true);
     fastFake.state.forceSync = 'refused';
     fastFake.state.forceReason = 'stock_left_not_zero';
@@ -176,7 +186,35 @@ describe('fast-save statuses', () => {
     assert.match(it.message, /Replace this day/);
   });
 
-  it('refused without result falls back to same Sent back wording', async () => {
+  it('expense refused uses Invalid expense rows wording', async () => {
+    setUseFastSave(true);
+    fastFake.state.forceSync = 'refused';
+    fastFake.state.forceReason = 'invalid_expense_rows';
+    fastFake.state.forceResult = expenseInvalidRowsResult('1 (positive amount)');
+    const item = queueSave(payloads().saveExpense);
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'rejected'));
+    assert.match(getItem(item.id).message, /Invalid expense rows: 1 \(positive amount\)/);
+  });
+
+  it('production refused uses already-recorded wording', async () => {
+    setUseFastSave(true);
+    fastFake.state.forceSync = 'refused';
+    fastFake.state.forceResult = productionAlreadyRecordedResult();
+    const item = queueSave(payloads().saveProduction);
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'rejected'));
+    assert.match(getItem(item.id).message, /Those numbers are already recorded/);
+  });
+
+  it('dispatch refused uses already-counted wording', async () => {
+    setUseFastSave(true);
+    fastFake.state.forceSync = 'refused';
+    fastFake.state.forceResult = dispatchAlreadyCountedResult('Pascal');
+    const item = queueSave(payloads().saveDispatchCount);
+    await settle((list) => list.some((x) => x.id === item.id && x.state === 'rejected'));
+    assert.match(getItem(item.id).message, /already counted by Pascal/);
+  });
+
+  it('refused without result falls back to Sent back wording for stock_left', async () => {
     setUseFastSave(true);
     fastFake.state.omitResult = true;
     fastFake.state.forceSync = 'refused';
@@ -186,12 +224,16 @@ describe('fast-save statuses', () => {
     assert.match(getItem(item.id).message, /All not saved: Stock left is already in the sheet/);
   });
 
-  it('needs_check tells staff to check and never resends by itself', async () => {
+  it('needs_check says Ask Masa once and never resends by itself', async () => {
     setUseFastSave(true);
     fastFake.state.forceSync = 'needs_check';
     fastFake.state.forceReason = 'needs_check';
     const item = queueSave(payloads().saveDispatchCount);
     await settle((list) => list.some((x) => x.id === item.id && x.state === 'needs_check'));
+    const it = getItem(item.id);
+    assert.equal(it.message, '');
+    assert.equal(statusLine(it), 'Ask Masa to check');
+    assert.equal((statusLine(it).match(/Ask Masa/g) || []).length, 1);
     const calls = fastFake.state.calls.length;
     const statusBefore = fastFake.state.statusCalls.length;
     retry(item.id);
@@ -416,6 +458,22 @@ describe('heading and reason text', () => {
 
   it('maps stock_left reason to Sent back All wording', () => {
     assert.match(reasonText('stock_left_not_zero'), /All not saved: Stock left is already in the sheet/);
+  });
+
+  it('statusLine never repeats Ask Masa', () => {
+    assert.equal(
+      statusLine({ state: 'needs_check', route: 'fast', message: '' }),
+      'Ask Masa to check'
+    );
+    assert.equal(
+      statusLine({ state: 'needs_check', route: 'fast', message: 'Ask Masa to check the books.' }),
+      'Ask Masa to check the books.'
+    );
+    assert.equal(
+      (statusLine({ state: 'needs_check', route: 'fast', message: 'Ask Masa to check the books.' }).match(/Ask Masa/g) || []).length,
+      1
+    );
+    assert.equal(stateLabel({ state: 'needs_check', route: 'fast' }), 'Ask Masa to check');
   });
 
   it('currentRoute follows the switch', () => {

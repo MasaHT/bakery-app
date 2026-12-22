@@ -44,6 +44,18 @@ export function stateLabel(item) {
   return st || '';
 }
 
+/** One short line for a save’s latest state — never repeats the label inside the message. */
+export function statusLine(item) {
+  const label = stateLabel(item);
+  const msg = String(item && item.message != null ? item.message : '').trim();
+  if (!msg) return label;
+  if (!label) return msg;
+  const bare = label.replace(/\.$/, '');
+  if (msg === label || msg === bare) return msg;
+  if (msg.toLowerCase().startsWith(bare.toLowerCase())) return msg;
+  return `${label}. ${msg}`;
+}
+
 /** Short heading that matches what is in the visible list. */
 export function outboxHeading(items) {
   const list = (items || []).filter((x) => !x.muted);
@@ -199,7 +211,7 @@ export function reasonText(reason) {
     return 'Those numbers are already recorded. Tick Replace this day to overwrite.';
   }
   if (/tab_missing|no_tab_for_month|no wholesale tab/i.test(r)) return 'Month tab is missing.';
-  if (/needs_check/i.test(r)) return 'Ask Masa to check the books.';
+  if (/needs_check/i.test(r)) return ''; // label already says "Ask Masa to check"
   if (/^refused$/i.test(r)) return 'The sheet did not accept it.';
   return dmyText(r);
 }
@@ -266,13 +278,14 @@ async function messageFromFast(it, entry) {
       return { message: sum.message || reasonText(entry.reason), kept: sum.kept || [] };
     }
     if (entry.sync === 'needs_check') {
-      return { message: reasonText(entry.reason || 'needs_check'), kept: sum.kept || [] };
+      // One short line only — do not append a second "Ask Masa…" sentence.
+      return { message: '', kept: sum.kept || [] };
     }
     return { message: sum.message, kept: sum.kept || [] };
   }
   // Older server: no result field — fall back to reason / short labels.
   if (entry.sync === 'refused') return { message: reasonText(entry.reason), kept: [] };
-  if (entry.sync === 'needs_check') return { message: reasonText(entry.reason || 'needs_check'), kept: [] };
+  if (entry.sync === 'needs_check') return { message: '', kept: [] };
   return { message: '', kept: [] };
 }
 
