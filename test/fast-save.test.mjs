@@ -57,6 +57,7 @@ import {
   staffSafeText,
   EXPENSE_EDIT_CONFLICT_MESSAGE,
   EXPENSE_EDIT_UNSURE_MESSAGE,
+  DISPATCH_LAYOUT_MESSAGE,
   expenseEditConflictsMatchRequest
 } from '../outbox.js';
 
@@ -552,6 +553,29 @@ describe('heading and reason text', () => {
     assert.doesNotMatch(staffSafeText(conflictNote), /BB88/);
   });
 
+  it('dispatch layout title error becomes a complete sentence with no cell code', () => {
+    const raw = 'BB88 is not the DISPATCH ROOM BALANCE title for 05/01/2026.';
+    const out = staffSafeText(raw);
+    assert.equal(out, DISPATCH_LAYOUT_MESSAGE);
+    assert.doesNotMatch(out, /BB88|is not the/i);
+    assert.match(out, /^The dispatch part/);
+    // Stripping a cell-code subject must not leave a verb-first fragment.
+    const frag = staffSafeText('AP12 was already filled on the sheet.');
+    assert.doesNotMatch(frag, /^was\b/i);
+    assert.doesNotMatch(frag, /AP12/);
+    assert.match(frag, /Tell Masa|not ready/i);
+  });
+
+  it('statusLine shows only the unsure expense-edit line (no “reached the sheet” prefix)', () => {
+    const line = statusLine({
+      state: 'check',
+      route: 'script',
+      message: EXPENSE_EDIT_UNSURE_MESSAGE
+    });
+    assert.equal(line, EXPENSE_EDIT_UNSURE_MESSAGE);
+    assert.doesNotMatch(line, /reached the sheet/i);
+  });
+
   it('pollDelay caps at 30s so pending entries keep getting /api/status', () => {
     assert.equal(pollDelay({}, true), 3000);
     assert.equal(pollDelay({ pollTries: 0 }, false), 3000);
@@ -706,7 +730,11 @@ describe('expense edit conflict after lost reply', () => {
     await flushOutbox({ force: true });
     scriptFake.state.dropReply = false;
     await settle((list) => list.some((x) => x.id === item.id && x.state === 'check'), 8000);
-    assert.equal(getItem(item.id).message, EXPENSE_EDIT_UNSURE_MESSAGE);
+    const it = getItem(item.id);
+    assert.equal(it.message, EXPENSE_EDIT_UNSURE_MESSAGE);
+    // Script-route check label must not prefix the unsure line.
+    assert.equal(statusLine(it), EXPENSE_EDIT_UNSURE_MESSAGE);
+    assert.doesNotMatch(statusLine(it), /reached the sheet/i);
   });
 
   it('fast route: lost reply then matching conflict → saved', async () => {

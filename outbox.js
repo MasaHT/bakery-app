@@ -51,6 +51,8 @@ export const LOCKOUT_MESSAGE = 'Wrong PIN too many times. Wait 10 min.';
 export const EXPENSE_EDIT_CONFLICT_MESSAGE = 'Someone else changed these expenses. Open them again and try again.';
 /** Resend after lost reply: conflict values do not match, or cannot be read. */
 export const EXPENSE_EDIT_UNSURE_MESSAGE = 'Not sure it saved. Open these expenses and check.';
+/** Dispatch sheet layout / title probe failed (cell code stripped). */
+export const DISPATCH_LAYOUT_MESSAGE = 'The dispatch part of the sheet is not ready for this date. Tell Masa.';
 
 /** One short line for a save’s latest state — never repeats the label inside the message. */
 export function statusLine(item) {
@@ -61,8 +63,8 @@ export function statusLine(item) {
   const bare = label.replace(/\.$/, '');
   if (msg === label || msg === bare) return msg;
   if (msg.toLowerCase().startsWith(bare.toLowerCase())) return msg;
-  // Full outcome / PIN lines stand alone — do not prefix waiting/"Saved."
-  if (/^Not all saved\b|^Not saved:|^Wrong PIN too many times\b|^Waiting for the Family PIN\b|^Someone else changed\b/i.test(msg)) return msg;
+  // Full outcome / PIN / unsure lines stand alone — do not prefix the state label.
+  if (/^Not all saved\b|^Not saved:|^Not sure it saved\b|^Wrong PIN too many times\b|^Waiting for the Family PIN\b|^Someone else changed\b/i.test(msg)) return msg;
   return `${label}. ${msg}`;
 }
 
@@ -222,13 +224,32 @@ function logRefuseDetail(kind, value) {
   try { console.info(`[bakery] ${kind}:`, value); } catch (e) {}
 }
 
-/** Drop cell codes and tidy spaces so staff never see BB88-style tokens. */
+/**
+ * Drop cell codes so staff never see BB88-style tokens.
+ * If stripping would leave a verb-first fragment (no subject), replace with a
+ * short complete sentence instead of a broken line.
+ */
 export function staffSafeText(str) {
-  return String(str == null ? '' : str)
+  const raw = String(str == null ? '' : str).trim();
+  if (!raw) return '';
+  // Known dispatch layout / title probes put the cell code as the subject.
+  if (/DISPATCH ROOM BALANCE title/i.test(raw) || /is not the .+ title for\b/i.test(raw)) {
+    logRefuseDetail('layout message', raw);
+    return DISPATCH_LAYOUT_MESSAGE;
+  }
+  let out = raw
     .replace(/\b[A-Z]{1,3}\d{1,4}\b/g, '')
     .replace(/\s{2,}/g, ' ')
     .replace(/\s+([,.;:])/g, '$1')
+    .replace(/^[,.;:\-–—]+\s*/, '')
     .trim();
+  // e.g. "BB88 is not…" → "is not…" — no subject left.
+  if (!out || /^(is|are|was|were|has|have|had|does|do|did|not|to)\b/i.test(out)) {
+    logRefuseDetail('broken after cell strip', raw);
+    if (/dispatch|balance title|day block|layout/i.test(raw)) return DISPATCH_LAYOUT_MESSAGE;
+    return 'The sheet is not ready for this. Tell Masa.';
+  }
+  return out;
 }
 
 // ---- Plain words when the server has no Apps Script result object (older server / reason only) ----
