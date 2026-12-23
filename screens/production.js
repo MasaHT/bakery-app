@@ -6,8 +6,8 @@ import {
   DISPLAY_NAMES
 } from '../config.js';
 import { callApi, malawiToday, dmy, dmyText, getLastRead, saveLastRead } from '../api.js';
-import { queueSave, pendingFor, onOutboxChange, allItems, TEXT } from '../outbox.js';
-import { esc, kw, num, setupDateControl, renderDayWarnings, notifySaved } from '../app.js';
+import { queueSave, pendingFor, onOutboxChange, allItems, waitingText, statusLine } from '../outbox.js';
+import { esc, kw, num, setupDateControl, renderDayWarnings, notifySaved, clearSaveToast } from '../app.js';
 
 function displayName(n) {
   return DISPLAY_NAMES[n] || n;
@@ -200,7 +200,7 @@ export async function mount(panel) {
     el('totals').hidden = false;
     el('totals').innerHTML = `
       <h3>Month so far${prSource === 'lastknown' ? ' (this phone’s copy)' : ''}</h3>
-      <p class="note">01/${String(prState.date).slice(5, 7)}/2026 through ${esc(dmy(prState.date))}. Blank = not entered; 0 = zero.</p>
+      <p class="note">01/${String(prState.date).slice(5, 7)}/${String(prState.date).slice(0, 4)} through ${esc(dmy(prState.date))}. Blank = not entered; 0 = zero.</p>
       <div class="pr-total-row pr-head"><span>Product</span><span>Day</span><span>Night</span><span>Total</span></div>
       ${(prState.totals || []).map((t) => `
         <div class="pr-total-row">
@@ -427,23 +427,28 @@ export async function mount(panel) {
     prDirty = false;
     el('replace').checked = false;
     paint(prState, prSource, prLoadedDate, {});
-    el('save-msg').textContent = `${TEXT.waiting}. Yellow boxes are on this phone until the sheet takes them.`;
+    el('save-msg').textContent = `${waitingText()}. Yellow boxes stay until it is in the books.`;
     el('save-msg').classList.add('show');
     notifySaved('Saved on this phone');
   });
 
   // When a waiting save reaches the sheet (or is refused), say so here and refresh from the sheet.
   const seen = {};
-  allItems().forEach((x) => { seen[x.id] = x.state; });
+  allItems().forEach((x) => { seen[x.id] = `${x.state}|${x.message || ''}`; });
   onOutboxChange((list) => {
     list.forEach((x) => {
+      const key = `${x.state}|${x.message || ''}`;
       const before = seen[x.id];
-      seen[x.id] = x.state;
-      if (x.screen !== 'production' || before === x.state) return;
-      if (x.state !== 'landed' && x.state !== 'rejected' && x.state !== 'check') return;
+      seen[x.id] = key;
+      if (x.screen !== 'production' || before === key) return;
+      const waitingNote = x.state === 'waiting' && String(x.message || '').trim();
+      if (x.state !== 'landed' && x.state !== 'accepted' && x.state !== 'rejected' && x.state !== 'check' && x.state !== 'needs_check' && !waitingNote) return;
       if (!panel.isConnected || x.date !== el('date').value) return;
-      const bad = x.state !== 'landed';
-      el(bad ? 'save-err' : 'save-msg').textContent = `${bad ? (x.state === 'check' ? TEXT.check : TEXT.rejected) : TEXT.landed}: ${x.message}`;
+      const bad = x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check' || waitingNote;
+      if (bad) clearSaveToast();
+      el('save-msg').classList.remove('show');
+      el('save-err').classList.remove('show');
+      el(bad ? 'save-err' : 'save-msg').textContent = statusLine(x);
       el(bad ? 'save-err' : 'save-msg').classList.add('show');
       // A refused save puts its numbers back in the boxes so they can be fixed and saved again.
       const back = {};
@@ -451,7 +456,7 @@ export async function mount(panel) {
         (x.payload.items || []).forEach((it) => ['day', 'night'].forEach((s) => { if (it[s] !== '' && it[s] != null) back['p|' + it.name + '|' + s] = it[s]; }));
         (x.payload.inputs || []).forEach((it) => ['day', 'night'].forEach((s) => { if (it[s] !== '' && it[s] != null) back['i|' + it.name + '|' + s] = it[s]; }));
       }
-      setTimeout(() => loadProduction(true, { typed: back }), 0);
+      if (!waitingNote) setTimeout(() => loadProduction(true, { typed: back }), 0);
     });
   });
 

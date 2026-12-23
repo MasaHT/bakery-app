@@ -6,9 +6,9 @@ import {
   EXPENSE_EDIT_DAYS_BACK
 } from '../config.js';
 import { callApi, malawiToday, dmy, dmyText, daySerial } from '../api.js';
-import { queueSave, onOutboxChange, allItems, getItem, TEXT } from '../outbox.js';
+import { queueSave, onOutboxChange, allItems, getItem, pendingFor, waitingText, statusLine, TEXT } from '../outbox.js';
 import { warnField, clearWarns } from '../warn.js';
-import { esc, kw, setupDateControl, renderDayWarnings, getWho, onWhoChange, notifySaved } from '../app.js';
+import { esc, kw, setupDateControl, renderDayWarnings, getWho, onWhoChange, notifySaved, clearSaveToast } from '../app.js';
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 .,'&()\/-]*$/;
 
@@ -399,7 +399,7 @@ export async function mount(panel) {
       replaces: replacing
     });
     showWarn(miss, it.id);
-    status.textContent = `${TEXT.waiting} (${filled} row(s) for ${dmy(date)}).`;
+    status.textContent = `${waitingText()} (${filled} row(s) for ${dmy(date)}).`;
     status.style.display = 'block';
     notifySaved('Saved on this phone');
     resetRows();
@@ -417,21 +417,35 @@ export async function mount(panel) {
   }
 
   const seen = {};
-  allItems().forEach((x) => { seen[x.id] = x.state; });
+  allItems().forEach((x) => { seen[x.id] = `${x.state}|${x.message || ''}`; });
   onOutboxChange((list) => {
     list.forEach((x) => {
+      const key = `${x.state}|${x.message || ''}`;
       const before = seen[x.id];
-      seen[x.id] = x.state;
-      if (x.screen !== 'expenses' || before === x.state || !panel.isConnected) return;
-      if (x.state === 'landed') {
-        el('status').textContent = `${x.label}: ${TEXT.landed}. ${x.message}`;
+      seen[x.id] = key;
+      if (x.screen !== 'expenses' || before === key || !panel.isConnected) return;
+      if (x.state === 'landed' || x.state === 'accepted') {
+        // One latest state only — clear any earlier red line for this save.
+        el('err').classList.remove('show');
+        el('err').textContent = '';
+        el('status').textContent = `${x.label}: ${statusLine(x)}`;
         el('status').style.display = 'block';
         const fixBtn = el('warn').dataset.item === x.id ? el('warn-fix') : null;
-        if (fixBtn) fixBtn.hidden = false;
-      } else if (x.state === 'rejected' || x.state === 'check') {
+        if (fixBtn && x.state === 'landed') fixBtn.hidden = false;
+      } else if (x.state === 'waiting' && String(x.message || '').trim()) {
+        clearSaveToast();
+        el('status').style.display = 'none';
+        el('status').textContent = '';
+        el('err').textContent = statusLine(x);
+        el('err').classList.add('show');
+      } else if (x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check') {
+        // Clear the green “Saved / waiting” line and toast so staff only see the problem.
+        clearSaveToast();
+        el('status').style.display = 'none';
+        el('status').textContent = '';
         el('err').textContent = /Invalid expense rows/.test(x.message || '')
           ? `${x.label}: ${TEXT.rejected}. Kept on this phone. Tap Fix and resend.`
-          : `${x.label}: ${x.state === 'check' ? TEXT.check : TEXT.rejected}. ${x.message}`;
+          : `${x.label}: ${statusLine(x)}`;
         el('err').classList.add('show');
       }
     });
@@ -442,6 +456,13 @@ export async function mount(panel) {
     if (editLockReason(date)) { refreshEditEntry(); return false; }
     const errEl = el('err');
     errEl.classList.remove('show');
+    // Do not load the sheet for edit while an earlier expense save for this day is still on its way —
+    // the sheet would show old numbers and an edit could be checked against the wrong day state.
+    if (pendingFor('expenses', (x) => x.date === date).length) {
+      errEl.textContent = 'Wait until this day’s expense save finishes before editing.';
+      errEl.classList.add('show');
+      return false;
+    }
     el('edit-btn').disabled = true;
     el('edit-btn').textContent = 'Loading…';
 
@@ -520,35 +541,39 @@ export async function mount(panel) {
       return;
     }
 
-    editState.busy = true;
-    el('edit-next').disabled = true;
-    el('edit-next').textContent = 'Saving…';
-
-    try {
-      const payload = {
-        date: editState.data.date,
-        who,
-        rows: c.rows.map(({ _el, ...rest }) => rest)
-      };
-      const res = await callApi('saveExpenseEdit', payload, { isWrite: true });
-      if (!res || !res.ok) {
-        st.textContent = dmyText(res?.note || res?.error || 'Could not save changes.');
-        st.classList.add('show');
-        backToRows();
-        return;
-      }
-      setEditMode(false);
-      el('status').textContent = `Saved ${res.changes} change(s) for ${dmy(payload.date)}.`;
-      el('status').style.display = 'block';
-      notifySaved(el('status').textContent);
-    } catch (err) {
-      st.textContent = err?.notSent ? 'No internet: changes to saved expenses were not sent. Try again when the internet is back.' : (err?.message || 'Could not save changes — try again.');
+    // Same path as the other five writes: keep on this phone, stamp the route, one stable id.
+    // Earlier same-day expense saves must finish first (blockedByEarlier + pending check).
+    // Stale risk: this edit is the view loaded earlier (each row keeps its sig). If another
+    // phone changed the day since then, the sheet should refuse a mismatched sig — we do not
+    // re-read here so an offline phone can still keep the edit. Opening Edit is blocked while
+    // a same-day expense save is still pending.
+    const date = editState.data.date;
+    if (pendingFor('expenses', (x) => x.date === date).length) {
+      st.textContent = 'Wait until this day’s expense save finishes before editing.';
       st.classList.add('show');
-    } finally {
-      editState.busy = false;
-      el('edit-next').disabled = false;
-      if (editState.reviewing) el('edit-next').textContent = 'Confirm & overwrite';
+      backToRows();
+      return;
     }
+
+    const payload = {
+      date,
+      who,
+      rows: c.rows.map(({ _el, ...rest }) => rest)
+    };
+    const n = payload.rows.length;
+    queueSave({
+      screen: 'expenses',
+      action: 'saveExpenseEdit',
+      payload,
+      label: `Expense edit ${dmy(date)} (${n} change(s))`,
+      date,
+      meta: { who, changes: n, viewAt: editState.data.generatedAt || editState.data.loadedAt || null }
+    });
+    setEditMode(false);
+    el('err').classList.remove('show');
+    el('status').textContent = `${waitingText()} (${n} change(s) for ${dmy(date)}).`;
+    el('status').style.display = 'block';
+    notifySaved('Saved on this phone');
   });
 
   onWhoChange((name) => {

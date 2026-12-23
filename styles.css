@@ -57,6 +57,14 @@ button, a, input, select, textarea, label, .sold {
 .brand-text { flex: 1; min-width: 0; }
 .brand-text h1 { font-size: 1.25rem; margin: 0; font-weight: 700; line-height: 1.15; }
 .sub { font-size: 0.82rem; color: var(--muted); margin: 1px 0 0; }
+.pilot-sign {
+  font-size: 0.68rem;
+  color: var(--muted);
+  margin: 2px 0 0;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+#brand-title { -webkit-user-select: none; user-select: none; }
 
 .mode-pill {
   font-size: 0.72rem;
@@ -778,8 +786,8 @@ button.save:disabled, .btn-primary:disabled { opacity: 0.55; cursor: wait; }
 .outbox-item:first-of-type { border-top: 0; }
 .outbox-item .ob-state { font-weight: 650; }
 .outbox-item.st-waiting .ob-state, .outbox-item.st-sending .ob-state { color: var(--amber); }
-.outbox-item.st-landed .ob-state { color: #1f7a35; }
-.outbox-item.st-rejected .ob-state, .outbox-item.st-check .ob-state { color: var(--red); }
+.outbox-item.st-accepted .ob-state, .outbox-item.st-landed .ob-state { color: #1f7a35; }
+.outbox-item.st-rejected .ob-state, .outbox-item.st-check .ob-state, .outbox-item.st-needs_check .ob-state { color: var(--red); }
 .outbox-item .ob-msg { display: block; margin-top: 2px; }
 .outbox-item .ob-actions { margin-top: 4px; display: flex; gap: 8px; }
 .outbox-item button { font-size: 0.8rem; padding: 3px 10px; }

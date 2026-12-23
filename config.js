@@ -14,7 +14,59 @@ const isMockOverride = (() => {
 export const DATA_MODE = (isMockOverride || !API_URL) ? 'mock' : 'live';
 export const TIMEOUT_READ_MS = 15000;
 export const TIMEOUT_WRITE_MS = 90000; // save-fix: was 25 s, shorter than the sheet's own 20 s lock wait + the save, so the phone gave up on saves that were still running
+export const TIMEOUT_FAST_SAVE_MS = 15000; // fast-save answers quickly; sheet sync continues in the background
 export const READ_RETRIES = 2;
+
+// THE SWITCH for the six write actions only. false (default) = today's Apps Script path.
+// true = POST to FAST_SAVE_URL; reads (including Report) always stay on Apps Script.
+// Flip back to false for a safe rollback: each queued save is stamped with its route at queue
+// time, so one save is never sent to both places.
+export let USE_FAST_SAVE = false;
+/** Test-only helper. The live app flips USE_FAST_SAVE in this file directly. */
+export function setUseFastSave(on) { USE_FAST_SAVE = !!on; }
+export const FAST_SAVE_URL = 'https://jumlop-bakery.apps.grok.bot';
+
+// Per-phone pilot: one real phone can use fast-save before everyone does.
+// false = ignore every phone’s pilot flag and follow USE_FAST_SAVE only (rollback all pilots).
+export let ALLOW_FAST_SAVE_PILOT = true;
+/** Live rollback: set false in this file. Tests may call setAllowFastSavePilot. */
+export function setAllowFastSavePilot(on) { ALLOW_FAST_SAVE_PILOT = !!on; }
+export const FAST_SAVE_PILOT_KEY = 'bakery.fastSave.pilot';
+/** Shell version shown next to the optional “Fast save on” pilot sign. */
+export const APP_SHELL_VERSION = 'v30';
+
+export function isFastSavePilotOn() {
+  if (!ALLOW_FAST_SAVE_PILOT) return false;
+  try { return localStorage.getItem(FAST_SAVE_PILOT_KEY) === '1'; } catch (e) { return false; }
+}
+
+export function setFastSavePilot(on) {
+  try {
+    if (on) localStorage.setItem(FAST_SAVE_PILOT_KEY, '1');
+    else localStorage.removeItem(FAST_SAVE_PILOT_KEY);
+  } catch (e) {}
+}
+
+/** Call on app open: when pilots are disabled for everyone, clear any stored per-phone flag. */
+export function applyPilotKillSwitch() {
+  if (!ALLOW_FAST_SAVE_PILOT) setFastSavePilot(false);
+}
+
+/** True when new saves should take the fast route (global switch or this phone’s pilot). */
+export function isFastSaveActive() {
+  if (USE_FAST_SAVE) return true;
+  return isFastSavePilotOn();
+}
+
+// Local automated tests only: sessionStorage bakery.test.fast=1 turns the switch on for this tab
+// (survives reload). Only on localhost / 127.0.0.1 — ignored on the live GitHub Pages host.
+try {
+  const host = typeof location !== 'undefined' ? String(location.hostname || '') : '';
+  const local = host === 'localhost' || host === '127.0.0.1';
+  if (local && typeof sessionStorage !== 'undefined' && sessionStorage.getItem('bakery.test.fast') === '1') {
+    USE_FAST_SAVE = true;
+  }
+} catch (e) {}
 
 // v47 offline saves. PRACTICE_COPY stays false on the live app.
 export const PRACTICE_COPY = false;
@@ -123,7 +175,7 @@ export const PRODUCTION_NAMES = [
 ];
 export const PRODUCTION_DEFAULTS = PRODUCTION_NAMES.slice(0, 7);
 export const PRODUCTION_MIN_DATE = '2026-11-07';
-export const PRODUCTION_MAX_DATE = '2026-12-31'; // v46: DEC SALES
+export const PRODUCTION_MAX_DATE = '2027-01-31'; // through January 2027
 
 export const DISPATCH_PRODUCTS = [
   'Puff', 'Mandazi', 'Obama', 'Triangle', 'Sultan',
@@ -133,7 +185,7 @@ export const DISPATCH_BANANAS = ['Banana cake', 'Banana slice'];
 export const DISPATCH_COIL = 'Coil';
 export const DISPATCH_COIL_FROM = '2026-11-19';
 export const DISPATCH_MIN_DATE = '2026-11-17';
-export const DISPATCH_MAX_DATE = '2026-12-31'; // v46: DEC SALES (Coil is one of the 10 every December day)
+export const DISPATCH_MAX_DATE = '2027-01-31'; // through January 2027 (Coil stays from DISPATCH_COIL_FROM)
 export const DISPATCH_BACK_DAYS = 3;
 export const DISPATCH_ADMINS = ['masa', 'masateru', 'pascal'];
 

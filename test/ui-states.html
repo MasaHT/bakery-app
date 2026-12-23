@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Fast-save UI states (test only)</title>
+  <link rel="stylesheet" href="../styles.css" />
+  <style>
+    body { max-width: 390px; margin: 0 auto; padding: 12px; background: #f6f1ea; }
+    h1 { font-size: 1.1rem; margin: 0 0 8px; }
+    .note { font-size: 0.85rem; color: #555; margin-bottom: 12px; }
+  </style>
+</head>
+<body>
+  <h1>Jumlop Bakery — save states</h1>
+  <p class="note">Made-up demo data for screenshots. Not live bakery numbers.</p>
+  <section id="outbox-bar" class="outbox-bar" aria-live="polite"></section>
+  <script type="module">
+    function esc(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[c]));
+    }
+    // Standalone render of outbox states (no network).
+    const TEXT = {
+      waiting: 'Saved on this phone, waiting to send',
+      sending: 'Sending…',
+      accepted: 'Saved',
+      landed: 'Saved',
+      rejected: 'Did not save',
+      needs_check: 'Ask Masa to check',
+      check: 'Not sure it saved'
+    };
+    const items = [
+      { state: 'accepted', label: 'Wholesale Town 20/12/2026', message: '', savedAtLabel: '20/12/2026 09:12 CAT' },
+      { state: 'rejected', label: 'Wholesale Home 20/12/2026', message: 'Stock left is already filled.', savedAtLabel: '20/12/2026 09:10 CAT' },
+      { state: 'needs_check', label: 'Dispatch count 20/12/2026', message: '', savedAtLabel: '20/12/2026 09:08 CAT' },
+      { state: 'waiting', label: 'Expenses 20/12/2026 (1 row(s))', message: '', savedAtLabel: '20/12/2026 09:15 CAT' }
+    ];
+    const bar = document.getElementById('outbox-bar');
+    const waiting = items.filter((x) => x.state === 'waiting' || x.state === 'sending').length;
+    const accepted = items.filter((x) => x.state === 'accepted').length;
+    const problems = items.filter((x) => x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check').length;
+    const head = waiting
+      ? `${waiting} save(s) on this phone, waiting to send`
+      : accepted
+        ? `${accepted} save(s) saved, finishing…`
+        : problems ? `${problems} save(s) need a look` : 'All saves done';
+    bar.innerHTML = `
+      <h3>${esc(head)}</h3>
+      ${items.map((x) => `
+        <div class="outbox-item st-${esc(x.state)}">
+          <strong>${esc(x.label)}</strong> · <span class="ob-state">${esc(TEXT[x.state] || x.state)}</span>
+          <small> (kept on phone ${esc(x.savedAtLabel || '')})</small>
+          ${x.message ? `<span class="ob-msg">${esc(x.message)}</span>` : ''}
+          <div class="ob-actions"><button type="button">OK</button>
+            ${x.state === 'rejected' ? '<button type="button">Fix and resend</button>' : ''}
+          </div>
+        </div>`).join('')}`;
+  </script>
+</body>
+</html>

@@ -13,8 +13,8 @@ import {
   SENT_BACK_FROM
 } from '../config.js';
 import { callApi, malawiToday, dmy, dmyText, getLastRead, saveLastRead, looksOffline, REPORT_STALE_KEY } from '../api.js';
-import { queueSave, onOutboxChange, allItems, TEXT } from '../outbox.js';
-import { esc, kw, setupDateControl, renderDayWarnings, getWho, notifySaved } from '../app.js';
+import { queueSave, onOutboxChange, allItems, waitingText, statusLine } from '../outbox.js';
+import { esc, kw, setupDateControl, renderDayWarnings, getWho, notifySaved, clearSaveToast } from '../app.js';
 
 function displayName(n) {
   return DISPLAY_NAMES[n] || n;
@@ -1014,7 +1014,7 @@ export async function mount(panel) {
     queueSave({ screen: 'wholesale', action, payload: body, label: `Wholesale ${shopLabel} ${dmy(dateVal)}`, date: dateVal, meta: { shop: body.shop } });
     handovers.forEach((h) => { panel.querySelector(`.ho-block[data-ho-id="${h.id}"]`)?.remove(); });
     hoRenumber();
-    saved.textContent = `${TEXT.waiting} (${shopLabel}, ${dmy(dateVal)}).`;
+    saved.textContent = `${waitingText()} (${shopLabel}, ${dmy(dateVal)}).`;
     saved.classList.add('show');
     notifySaved('Saved on this phone');
     el('ret-rows').querySelectorAll('input').forEach((i) => { i.value = ''; });
@@ -1029,19 +1029,29 @@ export async function mount(panel) {
   });
 
   const seen = {};
-  allItems().forEach((x) => { seen[x.id] = x.state; });
+  allItems().forEach((x) => { seen[x.id] = `${x.state}|${x.message || ''}`; });
   onOutboxChange((list) => {
     list.forEach((x) => {
+      const key = `${x.state}|${x.message || ''}`;
       const before = seen[x.id];
-      seen[x.id] = x.state;
-      if (x.screen !== 'wholesale' || before === x.state) return;
-      if (x.state !== 'landed' && x.state !== 'rejected' && x.state !== 'check') return;
+      seen[x.id] = key;
+      if (x.screen !== 'wholesale' || before === key) return;
+      const waitingNote = x.state === 'waiting' && String(x.message || '').trim();
+      if (x.state !== 'landed' && x.state !== 'accepted' && x.state !== 'rejected' && x.state !== 'check' && x.state !== 'needs_check' && !waitingNote) return;
       if (!panel.isConnected) return;
-      const bad = x.state !== 'landed';
+      const bad = x.state === 'rejected' || x.state === 'check' || x.state === 'needs_check' || waitingNote;
+      // One latest state only — hide waiting green, success summary, and error together first.
+      if (bad) clearSaveToast();
+      el('saved').classList.remove('show');
+      el('saved').textContent = '';
+      el('form-err').classList.remove('show');
+      el('form-err').textContent = '';
+      el('wh-summary').classList.remove('show');
+      el('wh-summary').textContent = '';
       const elx = bad ? el('form-err') : el('wh-summary');
-      elx.textContent = `${x.label}: ${bad ? (x.state === 'check' ? TEXT.check : TEXT.rejected) : TEXT.landed}. ${x.message}`;
+      elx.textContent = waitingNote ? statusLine(x) : `${x.label}: ${statusLine(x)}`;
       elx.classList.add('show');
-      if (!bad && x.action === 'saveEntryWithHandovers' && Number(x.payload?.cash) > 0 && x.meta?.shop) {
+      if (x.state === 'landed' && x.action === 'saveEntryWithHandovers' && Number(x.payload?.cash) > 0 && x.meta?.shop) {
         cashLanded.add(x.date + '|' + x.meta.shop); // v48: a Cash save from this phone reached the sheet
       }
       if (x.date === el('date').value && x.meta?.shop === el('shop').value) checkDateRecorded();
