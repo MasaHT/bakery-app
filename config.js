@@ -21,7 +21,7 @@ export const READ_RETRIES = 2;
 // true = POST to FAST_SAVE_URL; reads (including Report) always stay on Apps Script.
 // Flip back to false for a safe rollback: each queued save is stamped with its route at queue
 // time, so one save is never sent to both places.
-export let USE_FAST_SAVE = false;
+export let USE_FAST_SAVE = true;
 /** Test-only helper. The live app flips USE_FAST_SAVE in this file directly. */
 export function setUseFastSave(on) { USE_FAST_SAVE = !!on; }
 export const FAST_SAVE_URL = 'https://jumlop-bakery.apps.grok.bot';
@@ -33,7 +33,7 @@ export let ALLOW_FAST_SAVE_PILOT = true;
 export function setAllowFastSavePilot(on) { ALLOW_FAST_SAVE_PILOT = !!on; }
 export const FAST_SAVE_PILOT_KEY = 'bakery.fastSave.pilot';
 /** Shell version shown next to the optional “Fast save on” pilot sign. */
-export const APP_SHELL_VERSION = 'v30';
+export const APP_SHELL_VERSION = 'v31';
 
 export function isFastSavePilotOn() {
   if (!ALLOW_FAST_SAVE_PILOT) return false;
