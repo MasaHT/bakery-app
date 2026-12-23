@@ -72,6 +72,30 @@ function expenseEditConflictBody(payload, saveId) {
   };
 }
 
+
+/** Made-up read replies in the Apps Script shapes (no real bakery data). */
+export function readResult(action, payload = {}) {
+  const date = payload?.date || '2026-12-20';
+  switch (action) {
+    case 'ping':
+      return { ok: true, server_ms: 1 };
+    case 'dateHasEntries':
+      return { hasEntries: true, date, shop: payload?.shop || 'Town', morning: { Baguma: { qty: 10, src: 'forum' } }, afternoon: {}, stock: {} };
+    case 'readReportSummary':
+      return { ok: true, kind: 'summary', date, summary: { sales: 1000 }, forceSeen: payload?.force === true };
+    case 'readReportFull':
+      return { ok: true, date, shops: [], forceSeen: payload?.force === true };
+    case 'readProduction':
+      return { ok: true, date, rows: [{ name: 'Baguma', day: 10, night: null }], writable: true };
+    case 'readDispatch':
+      return { ok: true, date, layoutOk: true, problems: [], writable: true, products: [] };
+    case 'loadExpensesForEdit':
+      return { ok: true, date, editable: true, rows: [] };
+    default:
+      return { ok: false, error: `unknown ${action}` };
+  }
+}
+
 export function createScriptFake(opts = {}) {
   const state = {
     applied: new Map(),
@@ -80,6 +104,7 @@ export function createScriptFake(opts = {}) {
     busyOnce: false,
     pin: opts.pin || '123456',
     failPin: false,
+    dropReads: 0,
     // Simulate Apps Script re-checking sig on resend after a lost reply (returns conflict).
     expenseEditConflictOnReplay: false,
     // When true, conflict.now amounts differ from the payload (another phone changed them).
@@ -94,6 +119,10 @@ export function createScriptFake(opts = {}) {
     state.calls.push({ ...data, at: Date.now() });
     if (state.failPin || data.pin !== state.pin) {
       return json(res, 200, { ok: false, error: 'wrong_pin' });
+    }
+    if (!WRITE_ACTIONS.has(data.action)) {
+      if (state.dropReads > 0) { state.dropReads -= 1; res.destroy(); return; }
+      return json(res, 200, readResult(data.action, data.payload));
     }
     if (state.busyOnce) {
       state.busyOnce = false;
@@ -255,6 +284,10 @@ export function createFastFake(opts = {}) {
     entries: new Map(),
     calls: [],
     statusCalls: [],
+    readCalls: [],
+    readUnavailable: false,
+    dropReads: 0,
+    readDelayMs: 0,
     pin: opts.pin || '123456',
     fails: 0,
     lockedUntil: 0,
@@ -319,6 +352,15 @@ export function createFastFake(opts = {}) {
         return out;
       });
       return json(res, 200, { ok: true, entries, server_ms: 1 });
+    }
+
+    if (url.pathname === '/api/read') {
+      state.readCalls.push({ ...data, at: Date.now() });
+      if (state.readUnavailable) return json(res, 503, { ok: false, error: 'unavailable' });
+      if (state.dropReads > 0) { state.dropReads -= 1; res.destroy(); return; }
+      if (!takePin(state, data, res)) return;
+      if (state.readDelayMs) await new Promise((r) => setTimeout(r, state.readDelayMs));
+      return json(res, 200, readResult(data.action, data.payload));
     }
 
     if (url.pathname !== '/api/save') {

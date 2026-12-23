@@ -5,7 +5,9 @@ import {
   TIMEOUT_WRITE_MS,
   TIMEOUT_FAST_SAVE_MS,
   READ_RETRIES,
-  FAST_SAVE_URL
+  FAST_SAVE_URL,
+  TIMEOUT_FAST_READ_MS,
+  isFastSaveActive
 } from './config.js';
 
 export function malawiToday() {
@@ -300,7 +302,8 @@ function fastSaveBaseUrl() {
 
 /**
  * Six write actions only. route 'fast' → fast-save server; otherwise Apps Script.
- * Reads must keep using callApi (always Apps Script / mock).
+ * Reads go through callApi, which uses POST /api/read on the fast-save server (Postgres)
+ * when fast-save is active, and Apps Script otherwise.
  */
 export async function callWrite(action, payload = {}, opts = {}) {
   const route = opts.route === 'fast' ? 'fast' : 'script';
@@ -394,6 +397,55 @@ export async function callFastStatus(entryIds = []) {
   return postFastJson('/api/status', { pin, entry_ids: ids });
 }
 
+/**
+ * POST /api/read on the fast-save server (Postgres). Body { pin, action, payload }, same as Apps Script reads.
+ * The reply is passed back unchanged (same shape as Apps Script), including dateHasEntries which has no `ok`.
+ * 401 wrong_pin / bad_pin clears the saved PIN exactly like Apps Script; 429 locked is returned as { ok:false, error:'locked' }.
+ * Network errors, timeouts and 5xx are retried READ_RETRIES times, like Apps Script reads.
+ */
+async function callFastRead(action, payload = {}) {
+  const pin = getPin();
+  if (looksOffline()) {
+    reportNetwork(false);
+    throw new NotSentError();
+  }
+  const bodyText = JSON.stringify({ pin, action, payload });
+  const url = `${fastSaveBaseUrl()}/api/read`;
+  const maxAttempts = 1 + READ_RETRIES;
+
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const { res, data } = await fetchWithTimeout(url, bodyText, TIMEOUT_FAST_READ_MS, 'application/json');
+      if (data && typeof data === 'object') {
+        const auth = mapFastAuth(data, res);
+        if (auth) {
+          reportNetwork(true);
+          return auth;
+        }
+      }
+      if (res.status >= 500) throw new Error(`Server returned ${res.status}`);
+      if (!data || typeof data !== 'object') {
+        if (!res.ok) throw new Error(`Server returned ${res.status}`);
+        throw new Error('Could not read server reply');
+      }
+      reportNetwork(true);
+      return takeResult(data);
+    } catch (err) {
+      lastErr = err;
+      if (isNetworkError(err)) reportNetwork(false);
+      const isAbort = err && err.name === 'AbortError';
+      if (attempt < maxAttempts) {
+        await sleep(attempt === 1 ? 500 : 1200);
+        continue;
+      }
+      if (isAbort) throw new Error('Request timed out. Tap Refresh to try again.');
+      throw err;
+    }
+  }
+  throw lastErr || new Error('Network error');
+}
+
 export async function callApi(action, payload = {}, opts = {}) {
   const isWrite = !!opts.isWrite;
   const pin = getPin();
@@ -421,7 +473,12 @@ export async function callApi(action, payload = {}, opts = {}) {
   const bodyText = JSON.stringify(opts.saveId ? { action, payload, pin, saveId: opts.saveId } : { action, payload, pin });
   const timeoutMs = isWrite ? TIMEOUT_WRITE_MS : TIMEOUT_READ_MS;
   const maxAttempts = isWrite ? 1 : 1 + READ_RETRIES;
-  const url = isWrite ? scriptWriteUrl() : API_URL;
+  // Reads: Postgres read layer on the fast-save server while fast-save is active (global switch or this phone's pilot).
+  if (!isWrite && isFastSaveActive() && !(DATA_MODE === 'mock' && !testFastSaveUrl)) {
+    return callFastRead(action, payload);
+  }
+  // Automated tests only: a test script fake also stands in for Apps Script reads.
+  const url = isWrite ? scriptWriteUrl() : (testWriteUrl || API_URL);
 
   let lastErr = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
