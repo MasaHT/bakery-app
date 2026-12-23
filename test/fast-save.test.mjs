@@ -9,6 +9,7 @@ import {
   createScriptFake,
   createFastFake,
   closeServer,
+  readResult,
   sentBackAllRefusedResult,
   expenseInvalidRowsResult,
   productionAlreadyRecordedResult,
@@ -35,6 +36,8 @@ import { runMock } from '../mock.js';
 import {
   setPin,
   clearPin,
+  getPin,
+  callApi,
   setTestWriteTargets,
   clearTestWriteTargets
 } from '../api.js';
@@ -861,5 +864,122 @@ describe('January 2027 production and dispatch dates', () => {
     const res = await runMock('readDispatch', { date: '2027-02-01' }, PIN);
     assert.equal(res.ok, false);
     assert.match(res.error || '', /01\/02\/2027|31\/01\/2027/);
+  });
+});
+
+describe('Postgres reads (/api/read)', () => {
+  const READS = [
+    ['ping', {}],
+    ['dateHasEntries', { date: '2026-12-20', shop: 'Town' }],
+    ['readReportSummary', { date: '2026-12-20', force: false }],
+    ['readReportFull', { date: '2026-12-20', force: false }],
+    ['readProduction', { date: '2026-12-20' }],
+    ['readDispatch', { date: '2026-12-20' }],
+    ['loadExpensesForEdit', { date: '2026-12-20' }]
+  ];
+
+  beforeEach(() => {
+    fastFake.state.readCalls.length = 0;
+    fastFake.state.readUnavailable = false;
+    fastFake.state.dropReads = 0;
+    fastFake.state.readDelayMs = 0;
+    scriptFake.state.dropReads = 0;
+  });
+
+  it('switch on: every read goes to /api/read with { pin, action, payload } and returns the Apps Script shape', async () => {
+    setUseFastSave(true);
+    for (const [action, payload] of READS) {
+      const before = scriptFake.state.calls.length;
+      const res = await callApi(action, payload, { isWrite: false });
+      assert.deepEqual(res, readResult(action, payload), action);
+      assert.equal(scriptFake.state.calls.length, before, `${action} must not reach Apps Script`);
+    }
+    assert.deepEqual(fastFake.state.readCalls.map((c) => c.action), READS.map(([a]) => a));
+    for (const c of fastFake.state.readCalls) {
+      assert.equal(c.pin, PIN);
+      assert.equal(typeof c.payload, 'object');
+    }
+    const ping = await callApi('ping', {});
+    assert.equal(ping.ok, true);
+    const dhe = await callApi('dateHasEntries', { date: '2026-12-20', shop: 'Home' });
+    assert.equal(dhe.hasEntries, true);
+    assert.equal('ok' in dhe, false);
+  });
+
+  it('switch on: Refresh sends force: true unchanged', async () => {
+    setUseFastSave(true);
+    const s = await callApi('readReportSummary', { date: '2026-12-20', force: true });
+    const f = await callApi('readReportFull', { date: '2026-12-20', force: true });
+    assert.equal(s.forceSeen, true);
+    assert.equal(f.forceSeen, true);
+    assert.deepEqual(fastFake.state.readCalls.map((c) => c.payload.force), [true, true]);
+  });
+
+  it('switch on: 401 wrong_pin clears the saved PIN like Apps Script', async () => {
+    setUseFastSave(true);
+    setPin(BAD_PIN);
+    const res = await callApi('readReportSummary', { date: '2026-12-20' });
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'wrong_pin');
+    assert.equal(getPin(), '');
+    assert.equal(fastFake.state.readCalls.length, 1, 'wrong PIN is not retried');
+
+    // Same behaviour on the Apps Script path.
+    setUseFastSave(false);
+    setPin(BAD_PIN);
+    const res2 = await callApi('readReportSummary', { date: '2026-12-20' });
+    assert.equal(res2.error, 'wrong_pin');
+    assert.equal(getPin(), '');
+  });
+
+  it('switch on: 429 lockout returns locked and keeps the PIN', async () => {
+    setUseFastSave(true);
+    fastFake.state.lockedUntil = Date.now() + 600000;
+    const res = await callApi('readProduction', { date: '2026-12-20' });
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'locked');
+    assert.ok(res.retry_after_s > 0);
+    assert.equal(getPin(), PIN);
+  });
+
+  it('switch on: network drops are retried READ_RETRIES times', async () => {
+    setUseFastSave(true);
+    fastFake.state.dropReads = 2;
+    const res = await callApi('readDispatch', { date: '2026-12-20' });
+    assert.equal(res.ok, true);
+    assert.equal(fastFake.state.readCalls.length, 3);
+
+    fastFake.state.readCalls.length = 0;
+    fastFake.state.dropReads = 3;
+    await assert.rejects(() => callApi('readDispatch', { date: '2026-12-20' }));
+    assert.equal(fastFake.state.readCalls.length, 3);
+  });
+
+  it('switch on: 503 is retried, then succeeds', async () => {
+    setUseFastSave(true);
+    fastFake.state.readUnavailable = true;
+    setTimeout(() => { fastFake.state.readUnavailable = false; }, 300);
+    const res = await callApi('loadExpensesForEdit', { date: '2026-12-20' });
+    assert.equal(res.ok, true);
+  });
+
+  it('pilot phone with the global switch off also reads from /api/read', async () => {
+    setUseFastSave(false);
+    setFastSavePilot(true);
+    assert.equal(isFastSaveActive(), true);
+    const res = await callApi('readProduction', { date: '2026-12-20' });
+    assert.equal(res.ok, true);
+    assert.equal(fastFake.state.readCalls.length, 1);
+  });
+
+  it('rollback (USE_FAST_SAVE = false): every read stays on Apps Script', async () => {
+    setUseFastSave(false);
+    for (const [action, payload] of READS) {
+      const before = scriptFake.state.calls.length;
+      const res = await callApi(action, payload, { isWrite: false });
+      assert.deepEqual(res, readResult(action, payload), action);
+      assert.equal(scriptFake.state.calls.length, before + 1, action);
+    }
+    assert.equal(fastFake.state.readCalls.length, 0);
   });
 });

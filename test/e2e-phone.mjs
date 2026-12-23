@@ -384,7 +384,7 @@ describe('E2E phone screens (fast-save)', () => {
 
   it('SW cache bump: waiting save still sends after update', async () => {
     const realSw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
-    const oldSw = realSw.replace(/jumlop-bakery-shell-v31/g, 'jumlop-bakery-shell-v30-e2e');
+    const oldSw = realSw.replace(/jumlop-bakery-shell-v32/g, 'jumlop-bakery-shell-v31-e2e');
     swOverride = oldSw;
 
     await page.goto(`${appUrl}/?mock=1`, { waitUntil: 'networkidle' });
